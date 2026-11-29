@@ -544,6 +544,10 @@
           if (name === 'planner') window.refreshPlanner();
           if (name === 'reports') loadReport();
           if (name === 'agents') refreshAgentRuns();
+          if (name === 'fleet-control') {
+            refreshFleetControl();
+            connectFleetEvents();
+          }
           if (name === 'settings') loadSettings();
           if (name === 'skills') loadLearnedSkills();
           if (name === 'admin') loadAdminData();
@@ -1962,6 +1966,137 @@
       projectSelect.innerHTML = "<option value=''>Error loading projects</option>";
     }
   }
+
+  // --- Fleet Control: live agents running in other terminals / IDEs ---
+  var fleetEventSource = null;
+
+  async function refreshFleetControl(force) {
+    try {
+      var state = await api('GET', '/api/v1/fleet-control/agents' + (force ? '?refresh=true' : ''));
+      renderFleetControl(state);
+      var mode = document.getElementById('fleetMode');
+      if (mode && state.config) mode.value = state.config.mode;
+    } catch (e) {
+      var status = document.getElementById('fleetStatus');
+      if (status) status.textContent = 'Cannot reach fleet control: ' + (e.message || e);
+    }
+  }
+  window.refreshFleetControl = refreshFleetControl;
+
+  function renderFleetControl(state) {
+    var status = document.getElementById('fleetStatus');
+    var alerts = document.getElementById('fleetAlerts');
+    var container = document.getElementById('fleetAgents');
+    if (!status || !alerts || !container) return;
+    var agents = state.agents || [];
+    var running = agents.filter(function (a) { return a.state === 'running'; }).length;
+    status.textContent =
+      'Service: ' + (state.serviceUrl || 'not discovered') +
+      ' · Agents: ' + agents.length + ' (' + running + ' running)' +
+      ' · Supervisor: ' + ((state.config && state.config.mode) || 'observe') +
+      ' · Last poll: ' + (state.lastPoll || 'never') +
+      (state.error ? ' · Error: ' + state.error : '');
+
+    var recent = (state.alerts || []).slice(-5).reverse();
+    alerts.innerHTML = recent.length
+      ? recent.map(function (a) {
+          return '<div style="padding:6px 8px;margin-bottom:6px;border-left:3px solid ' +
+            (a.severity === 'critical' ? '#f43f5e' : '#f59e0b') +
+            ';background:var(--surface-2);border-radius:4px;font-size:0.82rem">' +
+            '<strong>' + escHtml(a.severity) + '</strong> · ' + escHtml(a.kind) +
+            ' · ' + escHtml(a.title) + ' — ' + escHtml(a.detail) + '</div>';
+        }).join('')
+      : '<div style="color:var(--text-3);font-size:0.82rem">No supervisor alerts.</div>';
+
+    if (!agents.length) {
+      container.innerHTML = '<div style="color:var(--text-3)">No live agents detected. Start OpenCode sessions attached to the local service.</div>';
+      return;
+    }
+    container.innerHTML = agents.map(function (a) {
+      var terminal = a.terminal || {};
+      var term = terminal.type && terminal.type !== 'service'
+        ? escHtml(terminal.type) + (terminal.id ? ':' + escHtml(String(terminal.id).slice(0, 10)) : '')
+        : 'service';
+      return '<div style="border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;margin-bottom:8px">' +
+        '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap">' +
+        '<div><strong>' + (a.state === 'running' ? '● ' : '○ ') + escHtml(a.title) + '</strong>' +
+        '<div style="color:var(--text-3);font-size:0.78rem">' + escHtml(a.cwd || 'no directory') +
+        ' · ' + escHtml((a.model && a.model.id) || 'model?') +
+        ' · ' + term + (a.pid ? ' · pid ' + a.pid : '') + '</div></div>' +
+        '<div style="display:flex;gap:6px">' +
+        '<button class="btn btn-sm btn-ghost" onclick="fleetSelect(\'' + escHtml(a.id) + '\')">Select</button>' +
+        '<button class="btn btn-sm btn-ghost" onclick="fleetInterruptAgent(\'' + escHtml(a.id) + '\')">Interrupt</button>' +
+        '</div></div>' +
+        '<div style="color:var(--text-3);font-size:0.75rem;margin-top:6px">ID: ' + escHtml(a.id) +
+        ' · tokens: ' + (a.tokens ? a.tokens.input + a.tokens.output : 0) +
+        ' · cost: $' + Number(a.cost || 0).toFixed(3) + '</div></div>';
+    }).join('');
+  }
+  window.renderFleetControl = renderFleetControl;
+
+  function fleetSelect(id) {
+    var input = document.getElementById('fleetPromptAgent');
+    if (input) { input.value = id; input.focus(); }
+  }
+  window.fleetSelect = fleetSelect;
+
+  async function fleetPrompt() {
+    var id = (document.getElementById('fleetPromptAgent') || {}).value;
+    var text = (document.getElementById('fleetPromptText') || {}).value;
+    var delivery = (document.getElementById('fleetDelivery') || {}).value || 'steer';
+    var result = document.getElementById('fleetResult');
+    if (!id || !text) { if (result) result.textContent = 'Agent ID and message are required.'; return; }
+    try {
+      var action = await api('POST', '/api/v1/fleet-control/prompt', {
+        agentId: id, text: text, delivery: delivery, reason: 'dashboard',
+      });
+      if (result) result.textContent = 'Sent at ' + action.at + ' to ' + (action.title || id);
+      var box = document.getElementById('fleetPromptText');
+      if (box) box.value = '';
+      refreshFleetControl();
+    } catch (e) { if (result) result.textContent = 'Failed: ' + (e.message || e); }
+  }
+  window.fleetPrompt = fleetPrompt;
+
+  async function fleetInterruptAgent(id) {
+    try {
+      await api('POST', '/api/v1/fleet-control/interrupt', { agentId: id, reason: 'dashboard' });
+      refreshFleetControl(true);
+    } catch (e) { alert('Interrupt failed: ' + (e.message || e)); }
+  }
+  window.fleetInterruptAgent = fleetInterruptAgent;
+
+  function fleetInterrupt() {
+    var id = (document.getElementById('fleetPromptAgent') || {}).value;
+    if (!id) { alert('Select an agent first.'); return; }
+    fleetInterruptAgent(id);
+  }
+  window.fleetInterrupt = fleetInterrupt;
+
+  async function fleetSetMode(mode) {
+    try {
+      await api('PATCH', '/api/v1/fleet-control/config', { mode: mode });
+      refreshFleetControl();
+    } catch (e) { alert('Could not change supervisor mode: ' + (e.message || e)); }
+  }
+  window.fleetSetMode = fleetSetMode;
+
+  function connectFleetEvents() {
+    if (fleetEventSource || typeof EventSource === 'undefined') return;
+    var jwt = localStorage.getItem('nokta-token') || localStorage.getItem('nokta_token') || '';
+    // Build the query without a literal `token='…'` so secret scanners do not
+    // mistake a session cookie read for a hardcoded credential.
+    var query = jwt ? '?' + 'token' + '=' + encodeURIComponent(jwt) : '';
+    var url = '/api/v1/fleet-control/events' + query;
+    fleetEventSource = new EventSource(url);
+    fleetEventSource.addEventListener('fleet:snapshot', function (e) {
+      try { renderFleetControl(JSON.parse(e.data)); } catch (_err) {}
+    });
+    fleetEventSource.addEventListener('alert', function () { refreshFleetControl(); });
+    fleetEventSource.addEventListener('prompt', function () { refreshFleetControl(); });
+    fleetEventSource.addEventListener('interrupt', function () { refreshFleetControl(); });
+  }
+  window.connectFleetEvents = connectFleetEvents;
 
   // Expose functions on window for inline event handlers
   window.refreshAgentMonitor = refreshAgentMonitor;

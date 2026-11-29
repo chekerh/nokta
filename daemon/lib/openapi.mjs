@@ -15,6 +15,51 @@ export function getOpenApiSpec(version = '0.2.0') {
           responses: { 200: { description: 'Service health and provider status' } },
         },
       },
+      '/api/v1/fleet-control/agents': {
+        get: {
+          summary: 'List live agents across terminals and IDEs',
+          responses: { 200: { description: 'Agents, alerts, actions and supervisor config' } },
+        },
+      },
+      '/api/v1/fleet-control/events': {
+        get: {
+          summary: 'SSE stream of fleet alerts, prompts and interrupts',
+          responses: { 200: { description: 'text/event-stream' } },
+        },
+      },
+      '/api/v1/fleet-control/prompt': {
+        post: {
+          summary: 'Prompt a live agent session',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['agentId', 'text'],
+                  properties: {
+                    agentId: { type: 'string' },
+                    text: { type: 'string' },
+                    delivery: { type: 'string', enum: ['steer', 'queue'] },
+                    reason: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 200: { description: 'Audited prompt action' } },
+        },
+      },
+      '/api/v1/fleet-control/interrupt': {
+        post: {
+          summary: 'Interrupt the current turn of a live agent',
+          responses: { 200: { description: 'Audited interrupt action' } },
+        },
+      },
+      '/api/v1/fleet-control/config': {
+        get: { summary: 'Read supervisor config', responses: { 200: { description: 'Config' } } },
+        patch: { summary: 'Update supervisor config', responses: { 200: { description: 'Updated config' } } },
+      },
       '/api/v1/chat': {
         post: {
           summary: 'Chat completion with context injection',

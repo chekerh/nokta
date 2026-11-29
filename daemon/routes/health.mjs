@@ -42,7 +42,7 @@ function sweepProviderHealth(providerManager) {
 
 const DATA_DIR = path.dirname(getDbPath());
 
-export function registerHealthRoute(app, providerManager) {
+export function registerHealthRoute(app, providerManager, getSprintEngine) {
   app.get(
     '/health',
     asyncHandler(async (req, res) => {
@@ -53,12 +53,25 @@ export function registerHealthRoute(app, providerManager) {
         providerHealth: sweep.ok ? sweep.health : null,
         dataDir: DATA_DIR,
       });
+      // Surface planner mirror drift next to the schema version. The JSON store
+      // is the source of truth; an out-of-sync SQLite mirror is a degraded
+      // dependency, not a hard readiness failure.
+      let mirror = null;
+      if (typeof getSprintEngine === 'function') {
+        try {
+          mirror = await getSprintEngine().checkMirrorParity();
+        } catch (err) {
+          mirror = { inSync: false, error: err.message };
+        }
+        dependencies.database.mirror = mirror;
+      }
       // Top-level status tracks process readiness (db + disk): a provider being
       // down keeps the instance ready so LBs fail over per-request, while a
       // failed db or disk probe is a real readiness failure.
       let status = 'ok';
       if (dependencies.database.status === 'error' || dependencies.disk.status === 'error') status = 'error';
       else if (dependencies.database.status !== 'ok' || dependencies.disk.status !== 'ok') status = 'degraded';
+      else if (mirror && (mirror.error || !mirror.inSync)) status = 'degraded';
       res.json({
         status,
         version: '0.3.0',

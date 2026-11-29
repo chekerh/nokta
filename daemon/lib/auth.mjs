@@ -58,23 +58,11 @@ export function hashPassword(password) {
 
 export function verifyPassword(password, hash) {
   return new Promise((resolve) => {
-    if (typeof hash !== 'string' || hash === '') {
-      resolve(false);
-      return;
-    }
-    const parts = hash.split(':');
-    if (parts.length !== 2) {
-      resolve(false);
-      return;
-    }
+    const parts = typeof hash === 'string' ? hash.split(':') : [];
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return resolve(false);
     const [salt, keyHex] = parts;
-    if (!salt || !keyHex) {
-      resolve(false);
-      return;
-    }
     crypto.scrypt(password, salt, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
-      if (err) resolve(false);
-      else resolve(key.toString('hex') === keyHex);
+      resolve(!err && key.toString('hex') === keyHex);
     });
   });
 }
@@ -157,6 +145,15 @@ export function authMiddleware(required = true) {
 
     if (!token) {
       if (required) return res.status(401).json({ error: 'Authentication required', status: 401 });
+      req.user = null;
+      return next();
+    }
+
+    // The global gate accepts the server-to-server API key, but every route
+    // then calls authMiddleware() — without this branch an API-key request was
+    // rejected a second time as an "invalid JWT". Same credential, no new
+    // privilege: the global gate has already authorised it.
+    if (process.env.NOKTA_API_KEY && token === process.env.NOKTA_API_KEY) {
       req.user = null;
       return next();
     }

@@ -26,6 +26,8 @@ import { rateLimit, getAllProviderBucketStats } from './lib/rate-limit.mjs';
 import { registerSkillRoutes } from './routes/skills.mjs';
 import { registerPlannerRoutes } from './routes/planner.mjs';
 import { registerFleetRoutes } from './routes/fleet.mjs';
+import { FleetControl } from './lib/fleet-control.mjs';
+import { registerFleetControlRoutes } from './routes/fleet-control.mjs';
 import { setupContinuousLearningV2 } from './lib/continuous-learning-v2/index.mjs';
 import { registerSkillEvolutionRoutes } from './routes/skill-evolution.mjs';
 import { FleetTransport } from './lib/fleet.mjs';
@@ -142,8 +144,9 @@ export async function createServer(options = {}) {
   app.use(authMiddleware(false));
   app.use(
     rateLimit({
-      windowMs: 60000,
-      max: options.rateLimit || 100,
+      windowMs:
+        options.rateLimit?.windowMs || Number(process.env.NOKTA_RATE_LIMIT_WINDOW_MS) || 60000,
+      max: options.rateLimit?.max || Number(process.env.NOKTA_RATE_LIMIT) || 100,
       // Scraping must never be throttled by (or consume) a client's budget.
       // /health stays rate limited; only /metrics is exempt (trailing slash ok).
       skip: (req) => req.path.replace(/\/$/, '') === '/metrics',
@@ -198,7 +201,6 @@ export async function createServer(options = {}) {
   trackRoute('mcp');
   registerCodeActionRoutes(app, chatHandler);
   trackRoute('code-actions');
-  registerHealthRoute(app, providerManager);
   app.get('/metrics', makeMetricsHandler());
   trackRoute('metrics');
   registerSkillRoutes(app, log);
@@ -241,12 +243,39 @@ export async function createServer(options = {}) {
   // Already resolved from container above.
 
   const sprintEngine = new SprintEngine(projectRoot, { log, chatHandler, decisionEngine });
+  // The JSON store is the source of truth. Reconcile the SQLite mirror once on
+  // startup so /health reports real parity instead of leftover drift.
+  try {
+    const reconcile = await sprintEngine.reconcileMirror();
+    if (reconcile.repaired) {
+      log.info('Planner mirror reconciled on startup', {
+        added: reconcile.before?.missing?.length ?? 0,
+        removed: reconcile.before?.extra?.length ?? 0,
+        jsonCount: reconcile.jsonCount,
+      });
+    } else if (!reconcile.inSync) {
+      log.warn('Planner mirror is out of sync', { error: reconcile.error });
+    }
+  } catch (err) {
+    log.warn('Planner mirror reconcile failed', { error: err.message });
+  }
+  registerHealthRoute(app, providerManager, () => sprintEngine);
   registerPlannerRoutes(app, sprintEngine);
   trackRoute('planner');
 
   const fleet = new FleetTransport(projectRoot, { log });
   registerFleetRoutes(app, fleet);
   trackRoute('fleet');
+
+  // Fleet control plane: discovers live OpenCode sessions across terminals,
+  // attributes them to their terminal/IDE, and supervises their activity.
+  const fleetControl = new FleetControl({ projectRoot, log });
+  registerFleetControlRoutes(app, fleetControl);
+  trackRoute('fleet-control');
+  if (process.env.NOKTA_FLEET_SUPERVISOR !== 'false') {
+    fleetControl.start().catch((err) => log.warn('Fleet supervisor failed to start', { error: err.message }));
+    registerCleanup(() => fleetControl.stop());
+  }
 
   const orchestrator = new AgentOrchestrator(projectRoot, { log, providerManager, chatHandler, sprintEngine });
   const jobQueue = new AgentJobQueue({ concurrency: 2, log });

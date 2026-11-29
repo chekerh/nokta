@@ -89,6 +89,33 @@ from the login screen (email + password); that account owns the local data under
 PORT=4217 HOST=127.0.0.1 NOKTA_AUTO_WATCHER=false npm run daemon
 ```
 
+### Fleet Control — supervise the agents already running
+
+Nokta discovers live OpenCode sessions attached to the local OpenCode service,
+attributes each one to the terminal tab (`TERM_SESSION_ID`), iTerm pane, tmux
+pane or VS Code window that owns it, and can prompt or interrupt any of them:
+
+```bash
+node cli.mjs fleet agents --once                    # list live sessions + terminals
+node cli.mjs fleet watch                            # live view + supervisor alerts
+node cli.mjs fleet prompt ses_abc123 "status?"      # steer the running turn
+node cli.mjs fleet prompt ses_abc123 "next step" --delivery queue
+node cli.mjs fleet interrupt ses_abc123             # stop the current turn
+node cli.mjs fleet status                           # supervisor mode + last poll
+```
+
+HTTP equivalents live under `/api/v1/fleet-control/*`, with an SSE stream at
+`/api/v1/fleet-control/events`, and a **Fleet Control** tab in the dashboard.
+The supervisor watches for stalled sessions, token bursts, long-running turns
+and failures. Mode is `observe` by default; set it through the dashboard or
+`PATCH /api/v1/fleet-control/config` to `assist` (prompt on issue) or
+`intercept` (interrupt, then prompt). Disable the poller with
+`NOKTA_FLEET_SUPERVISOR=false`.
+
+Skills from `NOKTA_SOURCE_SKILLS_DIR` are indexed into `NOKTA_SKILLS_DIR`
+(`npm run skill:index`). Names in `NOKTA_SKILLS_ALWAYS` are injected into every
+agent prompt regardless of the query; the rest are selected by relevance.
+
 ## Core Workflow
 
 Every agent follows:

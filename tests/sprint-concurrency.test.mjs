@@ -4,10 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { SprintEngine } from '../daemon/lib/sprint-engine.mjs';
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sprint-concurrency-worker.mjs');
+// Keep the SQLite mirror out of the repo's real .nokta store.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nokta-sprint-conc-db-'));
+process.env.NOKTA_DATA_DIR = dataDir;
 
 function makeRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'nokta-sprint-conc-'));
@@ -17,7 +20,7 @@ function runWorker(root, action, arg, delay) {
   return new Promise((resolve, reject) => {
     const proc = spawn('node', [WORKER, root, action, arg], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, DELAY: String(delay) },
+      env: { ...process.env, NOKTA_DATA_DIR: dataDir, DELAY: String(delay) },
     });
     let stdout = '';
     let stderr = '';
@@ -73,4 +76,10 @@ test('concurrent processes: two creates both survive', async () => {
   assert.ok(items.some((i) => i.title === 'item-a'));
   assert.ok(items.some((i) => i.title === 'item-b'));
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+after(async () => {
+  const { closeDb } = await import('../daemon/db/connection.mjs');
+  closeDb();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });

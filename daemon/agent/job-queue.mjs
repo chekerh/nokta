@@ -17,6 +17,9 @@ export function buildWorkerEnv(runId, options = {}) {
     NOKTA_JOB_PROJECT_ROOT: options.projectRoot || process.cwd(),
     NOKTA_JOB_TIMEOUT: String(options.timeout || 300000),
   };
+  // Non-secret data-dir setting must survive the sanitised env or workers
+  // read a different database than the daemon that enqueued them.
+  if (process.env.NOKTA_DATA_DIR) env.NOKTA_DATA_DIR = process.env.NOKTA_DATA_DIR;
   if (options.userId) env.NOKTA_JOB_USER_ID = options.userId;
   // Carry the originating request's correlation id across the process boundary
   // so the worker's logs and outbound calls stay attached to it.

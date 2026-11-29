@@ -23,10 +23,8 @@ function ensureSprintMigrated() {
 function syncItemToDb(item, projectRoot = '', log = NOOP_LOG) {
   try {
     ensureSprintMigrated();
-    // No phantom 'system' account: attribute to a real user when one exists,
-    // otherwise leave user_id NULL (nullable after migration v10).
-    const firstUser = prepare("SELECT id FROM users WHERE id <> 'system' LIMIT 1").get();
-    const userId = firstUser ? firstUser.id : null;
+    // The mirror has no reliable owner: leave user_id NULL rather than
+    // attributing every item to an arbitrary account.
     prepare(`
       INSERT INTO sprint_items (
         id, user_id, project_root, type, title, description, priority, status,
@@ -51,7 +49,7 @@ function syncItemToDb(item, projectRoot = '', log = NOOP_LOG) {
         updatedAt = excluded.updatedAt
     `).run(
       item.id,
-      userId,
+      null,
       projectRoot,
       item.type || 'task',
       item.title || '',
@@ -525,6 +523,29 @@ export class SprintEngine {
     };
   }
 
+  // Repair drift between items.json (source of truth) and the SQLite mirror:
+  // re-sync every JSON item and delete mirror rows the JSON no longer has.
+  // Called on daemon startup so /health never reports stale mirror state.
+  async reconcileMirror({ repair = true } = {}) {
+    const before = await this.checkMirrorParity();
+    if (!repair || before.inSync || before.error) {
+      return { ...before, repaired: false, before };
+    }
+    const data = await this._load();
+    for (const item of Object.values(data.items || {})) {
+      syncItemToDb(item, this.projectRoot, this.log);
+    }
+    for (const id of before.extra) {
+      deleteItemFromDb(id, this.log);
+    }
+    const after = await this.checkMirrorParity();
+    return { ...after, repaired: true, before };
+  }
+
+  async repairMirror() {
+    return this.reconcileMirror({ repair: true });
+  }
+
   // Aliases kept for callers that use a different name for the same check.
   async checkParity() {
     return this.checkMirrorParity();
@@ -889,7 +910,7 @@ export class SprintEngine {
         if (pattern.test(line)) {
           comments.push({
             file: currentFile || 'unknown',
-            severity: ruleName === 'hardcotedSecrets' ? 'error' : 'warning',
+            severity: ruleName === 'hardcodedSecrets' ? 'error' : 'warning',
             rule: ruleName,
             message: `${ruleName}: ${line.slice(0, 100)}`,
             suggestion:
@@ -901,7 +922,7 @@ export class SprintEngine {
                     ? 'Resolve TODO/FIXME before merging'
                     : ruleName === 'largeFunctions'
                       ? 'Consider breaking this function into smaller ones'
-                      : ruleName === 'hardcotedSecrets'
+                      : ruleName === 'hardcodedSecrets'
                         ? 'Use environment variables or a secrets manager'
                         : '',
           });

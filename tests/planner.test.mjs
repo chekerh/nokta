@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { SprintEngine } from '../daemon/lib/sprint-engine.mjs';
+
+// The SQLite mirror must not land in the repo's real .nokta store.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nokta-planner-db-'));
+process.env.NOKTA_DATA_DIR = dataDir;
 
 function makeFixture(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `nokta-planner-${name}-`));
@@ -297,4 +301,10 @@ test('SprintEngine reuses an existing manual item instead of duplicating it', as
 
   assert.equal(auto.id, manual.id);
   assert.equal((await engine.listItems()).length, 1);
+});
+
+after(async () => {
+  const { closeDb } = await import('../daemon/db/connection.mjs');
+  closeDb();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });

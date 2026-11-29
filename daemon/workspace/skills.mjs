@@ -4,8 +4,12 @@ import os from 'node:os';
 
 const excluded = new Set(['node_modules', '.git', 'dist', 'build', 'assets', 'tests', 'docs', '.venv']);
 export class LocalSkills {
-  constructor(root = process.env.NOKTA_SKILLS_DIR || path.join(os.homedir(), 'skills')) {
+  constructor(
+    root = process.env.NOKTA_SKILLS_DIR || path.join(os.homedir(), 'skills'),
+    { always = process.env.NOKTA_SKILLS_ALWAYS || '' } = {},
+  ) {
     this.root = root;
+    this.always = [...new Set(always.split(',').map((name) => name.trim()).filter(Boolean))];
     this.items = [];
     this.scannedAt = 0;
   }
@@ -45,16 +49,33 @@ export class LocalSkills {
     return items;
   }
   async select(query) {
-    const terms = [...new Set(query.toLowerCase().match(/[a-z]{3,}/g) || [])];
+    const terms = [...new Set((query || '').toLowerCase().match(/[a-z]{3,}/g) || [])];
+    const inventory = await this.inventory();
     const seen = new Set();
-    const ranked = (await this.inventory()).map(item => ({ ...item, score: terms.reduce((sum, term) => sum + (item.name.includes(term) ? 4 : item.description.toLowerCase().includes(term) ? 1 : 0), 0) })).sort((a, b) => b.score - a.score);
     const selected = [];
+
+    // Always-on skills are enforced on every agent prompt. They bypass keyword
+    // ranking and the 4-skill cap: a rule that only loads when a query happens
+    // to mention it is not an enforced rule.
+    for (const name of this.always) {
+      const item = inventory.find((entry) => entry.name === name);
+      if (!item || seen.has(name)) continue;
+      seen.add(name);
+      const content = await fs.readFile(item.path, 'utf8');
+      selected.push({ ...item, content: content.slice(0, 12000), always: true });
+    }
+
+    const cap = selected.length + 4;
+    const ranked = inventory
+      .filter((item) => !seen.has(item.name))
+      .map(item => ({ ...item, score: terms.reduce((sum, term) => sum + (item.name.includes(term) ? 4 : item.description.toLowerCase().includes(term) ? 1 : 0), 0) }))
+      .sort((a, b) => b.score - a.score);
     for (const item of ranked) {
       if (item.score === 0 || seen.has(item.name)) continue;
       seen.add(item.name);
       const content = await fs.readFile(item.path, 'utf8');
       selected.push({ ...item, content: content.slice(0, 6000) });
-      if (selected.length === 4) break;
+      if (selected.length >= cap) break;
     }
     return selected;
   }

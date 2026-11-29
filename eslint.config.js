@@ -18,6 +18,7 @@ export default [
         URL: 'readonly',
         TextDecoder: 'readonly',
         clearTimeout: 'readonly',
+        clearInterval: 'readonly',
         setTimeout: 'readonly',
         setInterval: 'readonly',
         AbortController: 'readonly',

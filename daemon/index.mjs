@@ -45,6 +45,7 @@ async function main() {
     host: config.host,
     projectRoot: config.projectRoot,
     corsOrigin: config.cors?.origin,
+    rateLimit: config.rateLimit,
     log,
   });
 

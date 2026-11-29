@@ -67,8 +67,15 @@ export function createRunWorktree({ projectRoot, runId, baseRef = 'HEAD' }) {
   const root = path.resolve(projectRoot);
   if (!isGitRepo(root)) return { ok: false, reason: 'not a git repository' };
 
-  const branch = branchNameForRun(runId);
-  const target = path.join(worktreeBaseDir(root), runId);
+  const safeRunId = String(runId);
+  if (!/^[A-Za-z0-9._-]+$/.test(safeRunId) || safeRunId.includes('..')) {
+    return { ok: false, reason: 'invalid run id' };
+  }
+  const branch = branchNameForRun(safeRunId);
+  const target = path.join(worktreeBaseDir(root), safeRunId);
+  if (!isInsideWorktreeBase(root, target)) {
+    return { ok: false, reason: 'worktree path escapes the worktree base directory' };
+  }
 
   if (fs.existsSync(target)) {
     // A leftover worktree from a previous run with the same id: reuse it rather

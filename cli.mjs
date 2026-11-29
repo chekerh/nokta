@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import './daemon/lib/node-version.mjs';
+import { isSupportedNodeVersion, MIN_NODE_VERSION } from './daemon/lib/node-version.mjs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -352,7 +352,114 @@ async function cmdFleet(args) {
     process.exit(1);
   }
 
-  console.error('Usage: nokta fleet <list|add|remove|run|plan|queue|discover> ...');
+  // --- Live control plane: prompt/interrupt the agents already running in a
+  // terminal or IDE, and continuously report what they are doing. ---
+  if (['watch', 'agents', 'prompt', 'send', 'interrupt', 'status', 'supervise'].includes(sub)) {
+    const { FleetControl } = await import('./daemon/lib/fleet-control.mjs');
+    const control = new FleetControl({ projectRoot });
+    await control.refresh();
+    const snap = control.snapshot();
+
+    if (sub === 'status' || sub === 'supervise') {
+      console.log(`OpenCode service: ${snap.serviceUrl || 'not discovered'}`);
+      console.log(`Supervisor: ${snap.config.mode} (poll ${snap.config.pollMs}ms)`);
+      console.log(`Agents: ${snap.agents.length} (${snap.agents.filter((a) => a.state === 'running').length} running)`);
+      console.log(`Last poll: ${snap.lastPoll || 'never'}${snap.error ? ` [${snap.error}]` : ''}`);
+      for (const alert of snap.alerts.slice(-5)) {
+        console.log(`  ! [${alert.severity}] ${alert.kind}: ${alert.title} — ${alert.detail}`);
+      }
+      return;
+    }
+
+    if (sub === 'watch' || sub === 'agents') {
+      const once = args.includes('--once');
+      const print = (state) => {
+        console.log(`\nLive agents (${state.agents.length}) — ${state.lastPoll || 'no poll'}`);
+        for (const a of state.agents) {
+          const term = a.terminal?.type === 'service' ? '' : ` [${a.terminal?.type}:${String(a.terminal?.id).slice(0, 8)}]`;
+          const pid = a.pid ? ` pid=${a.pid}` : '';
+          console.log(
+            `  ${a.state === 'running' ? '●' : '○'} ${a.id.slice(0, 20)}  ${a.title.slice(0, 44).padEnd(44)}  ${a.state.padEnd(7)}${term}${pid}`,
+          );
+          console.log(`      ${a.cwd || '(no directory)'}  model=${a.model?.id || a.model || '?'}`);
+        }
+        for (const alert of state.alerts.slice(-5)) {
+          console.log(`  ! [${alert.severity}] ${alert.kind}: ${alert.title} — ${alert.detail}`);
+        }
+      };
+      print(snap);
+      if (once) return;
+      const interval = Number(args[args.indexOf('--interval') + 1]) || 5000;
+      control.setConfig({ pollMs: interval });
+      control.on('fleet:event', (event) => {
+        if (event.type === 'alert') {
+          console.log(`[${event.alert.severity}] ${event.alert.kind}: ${event.alert.title} — ${event.alert.detail}`);
+        }
+      });
+      await control.start();
+      console.log(`\nWatching ${control.client.baseUrl} every ${interval}ms. Ctrl-C to stop.`);
+      return;
+    }
+
+    const resolveAgent = (needle) => {
+      if (!needle) return null;
+      const exact = control.agents.find((a) => a.id === needle);
+      if (exact) return exact;
+      const partial = control.agents.filter(
+        (a) => a.id.startsWith(needle) || a.title.toLowerCase().includes(needle.toLowerCase()),
+      );
+      if (partial.length === 1) return partial[0];
+      if (partial.length > 1) {
+        throw new Error(`Ambiguous agent "${needle}" — matches ${partial.map((a) => a.id.slice(0, 16)).join(', ')}`);
+      }
+      return null;
+    };
+
+    if (sub === 'prompt' || sub === 'send') {
+      const [, target, ...rest] = args;
+      const flags = {};
+      const words = [];
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '--delivery' && rest[i + 1]) flags.delivery = rest[++i];
+        else words.push(rest[i]);
+      }
+      const text = words.join(' ').trim();
+      if (!target || !text) {
+        console.error('Usage: nokta fleet prompt <sessionId|title> "<text>" [--delivery steer|queue]');
+        process.exit(1);
+      }
+      try {
+        const agent = resolveAgent(target);
+        if (!agent) throw new Error(`No live agent matches "${target}"`);
+        const action = await control.prompt({ agentId: agent.id, text, delivery: flags.delivery || 'steer' });
+        console.log(`Prompted ${agent.title} (${agent.id.slice(0, 20)}) at ${action.at}`);
+      } catch (err) {
+        console.error(err.message);
+        process.exit(1);
+      }
+      return;
+    }
+
+    if (sub === 'interrupt') {
+      const target = args[1];
+      if (!target) {
+        console.error('Usage: nokta fleet interrupt <sessionId|title>');
+        process.exit(1);
+      }
+      try {
+        const agent = resolveAgent(target);
+        if (!agent) throw new Error(`No live agent matches "${target}"`);
+        const action = await control.interrupt({ agentId: agent.id });
+        console.log(`Interrupted ${agent.title} (${agent.id.slice(0, 20)}) at ${action.at}`);
+      } catch (err) {
+        console.error(err.message);
+        process.exit(1);
+      }
+      return;
+    }
+  }
+
+  console.error('Usage: nokta fleet <list|add|remove|run|plan|queue|discover|agents|watch|prompt|interrupt|status> ...');
   process.exit(1);
 }
 
@@ -612,14 +719,7 @@ async function cmdDoctor(_args) {
   const add = (name, ok, detail) => checks.push({ name, ok, detail });
 
   // Node version
-  const nodeVersion = process.version;
-  const parsed = /^v?(\d+)\.(\d+)\.(\d+)/.exec(nodeVersion);
-  const ok =
-    !!parsed &&
-    (+parsed[1] > 22 ||
-      (+parsed[1] === 22 && +parsed[2] > 5) ||
-      (+parsed[1] === 22 && +parsed[2] === 5 && +parsed[3] >= 0));
-  add('Node.js >= 22.5.0', ok, nodeVersion);
+  add(`Node.js >= ${MIN_NODE_VERSION}`, isSupportedNodeVersion(), process.version);
 
   // git
   let gitOk = false; let gitDetail = '';
@@ -1047,7 +1147,8 @@ Commands:
   agent [list|run]                 List items or run an agent task
   index                            Show project index/dashboard
   search <query>                   Semantic code search
-  fleet <list|add|remove|run|plan|queue|discover>  Track + drive opencode sessions across projects (fleet discover --register persists live ones)
+  fleet <list|add|remove|run|plan|queue|discover|agents|watch|prompt|interrupt|status>
+                                        Track external agents, and prompt/interrupt live terminal sessions
   review-adversarial <file>        Adversarial code review (critic → implementer → critique)
   sandbox "<code>"                 Safe code execution in sandbox
 

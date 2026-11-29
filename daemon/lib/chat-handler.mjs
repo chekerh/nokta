@@ -124,12 +124,19 @@ Follow these principles:
     const tokensIn = this._estimateTokens(systemPrompt) + this._countMessagesTokens(messages);
 
     if (stream) {
-      const response = await provider.chat(providerMessages, { stream: true, signal });
+      const response = await provider.chat(providerMessages, {
+        stream: true,
+        signal,
+        ...(explicitModel ? { model: explicitModel } : {}),
+      });
       const model = explicitModel || provider.models?.[0] || provider.id;
       return { response, provider: provider.id, model, tokensIn };
     }
 
-    const result = await provider.chat(providerMessages, { signal });
+    const result = await provider.chat(providerMessages, {
+      signal,
+      ...(explicitModel ? { model: explicitModel } : {}),
+    });
     const tokensOut = this._estimateTokens(result.content);
 
     if (this.costTracker) {
@@ -146,7 +153,7 @@ Follow these principles:
       content: result.content,
       finishReason: result.finishReason,
       tokensUsed: result.tokensUsed,
-      model: result.model,
+      model: result.model || explicitModel,
       provider: provider.id,
       tokensIn,
       tokensOut,

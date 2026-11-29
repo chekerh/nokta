@@ -18,6 +18,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'node:child_process';
+import { createSafeEnv } from './safe-env.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -49,28 +50,22 @@ export async function launchAgent({ projectRoot, goal, adapter, model, options =
   const selectedAdapter = adapter || registry.lastAdapter || 'opencode';
   const selectedModel = model || registry.preferredModels?.[0] || '';
 
-  // Build the command based on adapter
-  let command, cwd, env;
+  // Build the command based on adapter. Only non-secret context is passed to
+  // the child: handing it {...process.env} leaked every daemon secret into a
+  // subprocess started in a user-supplied directory.
+  let command;
+  const cwd = resolvedProjectRoot;
+  const env = { ...createSafeEnv(), NOKTA_PROJECT_ROOT: resolvedProjectRoot };
 
-  if (selectedAdapter === 'opencode') {
-    cwd = resolvedProjectRoot;
-    // Use opencode in serve mode for headless operation
-    command = ['opencode', 'run', goal].filter(Boolean);
-    env = { ...process.env, NOKTA_PROJECT_ROOT: resolvedProjectRoot };
-  } else if (selectedAdapter === 'claude') {
-    cwd = resolvedProjectRoot;
+  if (selectedAdapter === 'claude') {
     command = ['/opt/anthropic/claude', '--task', goal];
-    env = { ...process.env, NOKTA_PROJECT_ROOT: resolvedProjectRoot };
   } else if (selectedAdapter === 'cursor') {
-    cwd = resolvedProjectRoot;
     command = ['cursor', '/task', goal];
-    env = { ...process.env, NOKTA_PROJECT_ROOT: resolvedProjectRoot };
   } else {
-    // Unknown adapter, default to opencode
     selectedAdapter = 'opencode';
-    cwd = resolvedProjectRoot;
-    command = ['opencode', 'run', goal].filter(Boolean);
-    env = { ...process.env, NOKTA_PROJECT_ROOT: resolvedProjectRoot };
+    command = ['opencode', 'run'];
+    if (selectedModel) command.push('--model', selectedModel);
+    command.push(goal);
   }
 
   // Register in the project registry
@@ -88,8 +83,10 @@ export async function launchAgent({ projectRoot, goal, adapter, model, options =
     console.warn(`Could not update registry: ${e.message}`);
   }
 
-  // Spawn the agent process
-  const process = spawn(command, [], {
+  // Spawn the agent process. `command` is already an argv array; passing it
+  // as the executable made Node stringify the whole array into a non-existent
+  // path, so every launch failed with ENOENT.
+  const child = spawn(command[0], command.slice(1), {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -102,7 +99,8 @@ export async function launchAgent({ projectRoot, goal, adapter, model, options =
     adapter: selectedAdapter,
     model: selectedModel || undefined,
     goal,
-    process,
+    process: child,
+    command: command[0],
     startedAt: new Date().toISOString(),
     status: 'created',
   };
@@ -118,16 +116,13 @@ export async function launchAgent({ projectRoot, goal, adapter, model, options =
 export async function launchAgentWithTrail({ projectRoot, goal, adapter, model, options = {}, trailData = {} }) {
   const runInfo = await launchAgent({ projectRoot, goal, adapter, model, options });
 
-  // TODO: Integrate with trail system
-  // - Create a new trail session
-  // - Compile minimal context for the project
-  // - Feed context to the agent via --context flag or env
-  // - Watch trail updates and dashboard
-
+  // Trail integration is not implemented yet. Report it honestly instead of
+  // returning trailIntegrated:true for a no-op.
   return {
     ...runInfo,
-    trailIntegrated: true,
+    trailIntegrated: false,
     trailSession: trailData.sessionId || `trail_${runInfo.runId}`,
+    trailNote: 'Trail context injection is not implemented; the agent was launched without it.',
   };
 }
 

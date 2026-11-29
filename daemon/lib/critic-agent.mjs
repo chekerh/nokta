@@ -78,10 +78,13 @@ export class CriticAgent {
     try {
       critique = JSON.parse(result.content);
     } catch {
+      // A rate-limit page or truncated response must never be reported as an
+      // approved review. Fail closed and keep the raw output for diagnosis.
       critique = {
         issues: [],
-        summary: { totalIssues: 0, critical: 0, high: 0, medium: 0, low: 0 },
-        passed: true,
+        summary: { totalIssues: 1, critical: 0, high: 0, medium: 1, low: 0 },
+        passed: false,
+        parseError: 'Critique response was not valid JSON',
         raw: result.content,
       };
     }

@@ -143,16 +143,24 @@ export function registerAgentRunRoutes(app, orchestrator, log, jobQueue = null) 
       return [evt, fn];
     });
 
-    // Also relay job queue events
+    // Also relay job queue events. Track these listeners too — an SSE stream
+    // that reconnects must not leave one listener per connection on a
+    // long-lived daemon.
     if (jobQueue) {
-      jobQueue.on('job:queued', (data) => handler('run:queued', data));
-      jobQueue.on('job:completed', (data) => handler('run:completed', data));
-      jobQueue.on('job:failed', (data) => handler('run:failed', data));
+      for (const [event, relayed] of [
+        ['job:queued', 'run:queued'],
+        ['job:completed', 'run:completed'],
+        ['job:failed', 'run:failed'],
+      ]) {
+        const fn = (data) => handler(relayed, data);
+        jobQueue.on(event, fn);
+        listeners.push([event, fn, jobQueue]);
+      }
     }
 
     req.on('close', () => {
-      for (const [evt, fn] of listeners) {
-        orchestrator.off(evt, fn);
+      for (const [evt, fn, source] of listeners) {
+        (source || orchestrator).off(evt, fn);
       }
     });
   });

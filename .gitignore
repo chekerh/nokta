@@ -50,6 +50,7 @@ landing/dist/
 .nokta/workspace-runtime.json
 .nokta/worktrees/
 .nokta/fleet.json
+.nokta/fleet-control.json
 
 # Audit screenshots
 audit/*.png

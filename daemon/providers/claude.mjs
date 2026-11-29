@@ -15,8 +15,10 @@ export class ClaudeProvider extends Provider {
   async _request(endpoint, options = {}) {
     const url = `${this.baseUrl}${endpoint}`;
     const response = await fetch(url, {
-      signal: options.signal ?? AbortSignal.timeout(options.timeout ?? this.timeout),
       ...options,
+      // Spread first: callers pass signal:undefined, which would otherwise
+      // overwrite the timeout with undefined and disable it entirely.
+      signal: options.signal ?? AbortSignal.timeout(options.timeout ?? this.timeout),
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': this.apiKey,

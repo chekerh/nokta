@@ -350,14 +350,22 @@ main() {
       ;;
   esac
 
-  # Save PID for --stop support
+  # Save PID for --stop support. `exec` used to replace this shell before the
+  # file could be written, so --stop always fell back to lsof-by-port.
   mkdir -p "$NOKTA_DATA_DIR"
+  local pid_dir
+  pid_dir="$(dirname ".nokta/daemon.pid")"
+  mkdir -p "$pid_dir"
 
   # Launch daemon (with health wait in background)
   wait_for_health &
   local health_pid=$!
 
-  exec node daemon/index.mjs daemon --port "$PORT"
+  node daemon/index.mjs daemon --port "$PORT" &
+  local daemon_pid=$!
+  echo "$daemon_pid" > .nokta/daemon.pid
+  trap 'kill "$daemon_pid" 2>/dev/null || true' INT TERM
+  wait "$daemon_pid"
 }
 
 main "$@"

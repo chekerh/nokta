@@ -361,10 +361,13 @@ test('daemon adversarial critique endpoint returns JSON', async () => {
   const proc = startDaemon(port, dataDir);
   try {
     await waitForHealth(`http://localhost:${port}/health`, 20000);
-    const result = await httpPost(`http://localhost:${port}/api/v1/adversarial/critique`, {
-      code: 'const x = 1;',
-      file: 'test.js',
-    });
+    // A local model can take tens of seconds on first load; the default 3s
+    // client timeout made this test flaky on cold caches.
+    const result = await httpPost(
+      `http://localhost:${port}/api/v1/adversarial/critique`,
+      { code: 'const x = 1;', file: 'test.js' },
+      60000,
+    );
     if (typeof result === 'object' && result !== null) {
       assert.ok('issues' in result || 'error' in result || 'status' in result);
     }

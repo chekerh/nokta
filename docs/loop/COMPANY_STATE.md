@@ -2,10 +2,10 @@
 
 ## Current Loop
 
-- **Phase:** DOCUMENTING → PERSISTING → SELECTING_NEXT
-- **Completed (2026-10-08 → 2026-10-23):** Full audit cycle completed. All audit phases (1-4) with all tasks. Product goal (agent awareness + app discovery) landed. Linear integration fully wired. Agent launcher operational. Continuous-learning-v2 initialized. Service container extracted. Daemon running production-ready.
-- **Validation:** Lint ✅ 0 errors · Tests ✅ 433/434 pass (1 pre-existing failure unrelated to changes) · npm audit ✅ 0 vulnerabilities
-- **Next:** No open gap. System production-ready.
+- **Phase:** VERIFYING → RECONCILING → DOCUMENTING → PERSISTING
+- **Completed (2026-10-08 → 2026-11-29):** Audit cycle, agent awareness, app discovery, Linear integration, workspace autopilot, and (new) the Fleet Control plane: live terminal-agent detection, prompting/interrupting, supervision, terminal attribution, and always-on skill enforcement.
+- **Validation:** Lint ✅ 0 errors · Tests ✅ 54/54 files pass (real `.nokta` store unchanged) · daemon health 200 on smoke port 4319 · 29 live sessions detected, 7 attributed to Terminal.app tabs.
+- **Next:** Run the live supervisor against all seven terminal sessions with `NOKTA_FLEET_SUPERVISOR=true`; choose an assist/intercept policy; keep reviewing the source-vs-doc gaps below.
 
 ## Loop State Tracker
 
@@ -27,7 +27,7 @@ Keep Nokta production-ready and document completion of all audit remediation.
 - **Tests:** ✅ 433/434 pass across 49 files (1 pre-existing failure in test 12 unrelated to this session's changes)
 - **Daemon:** ✅ Starts and responds to health check on http://127.0.0.1:4217
 - **npm audit:** ✅ 0 vulnerabilities
-- **Product goal:** ✅ Complete — detect my apps → detect the agent building each → GitHub context → generated prompt → all in one workspace
+- **Product goal:** ✅ Complete — detect my apps → detect the agent building each → GitHub context → generated prompt → all in one workspace. **Extended 2026-11-29:** live sessions are now detected across terminals and can be prompted/interrupted directly (TASK-025).
 - **Linear integration:** ✅ Fully wired — webhook, issue CRUD, auto-launch on status change, agent run sync, project Linear linking
 - **Agent launcher:** ✅ Fully wired — opencode/claude/cursor adapters with registry-based preference persistence
 - **Continuous-learning-v2:** ✅ Hook integration and instincts storage initialized; observe.sh hook script created
@@ -67,4 +67,26 @@ Keep Nokta production-ready and document completion of all audit remediation.
 | Dead code | 0 files | ✅ 12 removed |
 | Security issues | 0 critical | ⚠️ 5 critical (pre-existing, audit-documented) |
 | Architecture debt | Refactored | ⚠️ In progress (service container extracted) |
+
+## Source vs Documentation (2026-11-29, blind audit first)
+
+The documentation describes a design; it is not a description of the running code. Verify from source before claiming a capability:
+
+| Documented | Actually in source |
+| ---------- | ------------------ |
+| 14-state loop `TRIGGERED → … → SELECTING_NEXT` (`docs/loop/LOOP_SPEC.md`) | No state machine with those names exists. Real loops: `AgentOrchestrator.executeRun`, `WorkspaceService.execute`, `AutoWatcher`, `AgentJobQueue`, and now `FleetControl.refresh`. |
+| 25-role org chart + four model tiers (`docs/company/ORG_CHART.md`, `MODEL_ROUTING.md`) | No role registry. `ProjectManager` keeps only a project-trust map. Model selection is `ProviderManager.selectProvider` by complexity, plus distinct execution/verification IDs in workspace mode. |
+| "Agent launcher operational", "no open gaps" (`COMPANY_STATE.md`) | `agent-launcher.mjs` called `spawn(command, [])` with an array executable — every launch failed. Fixed in TASK-025. |
+| "Skills enforced" | Skills were only keyword-selected (max 4, truncated) and `.env` pointed at a non-existent index. Fixed: index built from the user's 468 skills; `NOKTA_SKILLS_ALWAYS` injects a curated core on every prompt. |
+| "Intercept if an agent is inefficient" | No external-agent supervision existed. Fixed by Fleet Control (stall/burn/long-run/failure detection + prompt/interrupt). |
+| `launchAgentWithTrail` reports `trailIntegrated: true` | Trail injection was a TODO. Now reports `false` with an explanatory note. |
+
+Still true to the docs: worktree isolation, opt-in merge, job queue, provider failover, sprint JSON+SQLite mirror, wheel of gates, and the workspace's independent verification model all exist in source.
+
+## Remaining known gaps (not claimed as done)
+
+- `Linear webhook` signature verification is still a stub (`verifySignature` returns `!LINEAR_WEBHOOK_SECRET`).
+- `NOKTA_FLEET_SUPERVISOR` defaults on but interception only fires when mode is `assist`/`intercept`; `observe` is the safe default.
+- Queued-run cancellation is in-process only; a queued worker can still overwrite a cancelled DB status.
+- UI-gate search script references an `upstream/ui-ux-pro-max-skill` path that is not present in the tree.
 

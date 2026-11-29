@@ -3,6 +3,8 @@ import { AgentOrchestrator } from './orchestrator.mjs';
 import { ProviderManager } from '../lib/provider-manager.mjs';
 import { ChatHandler } from '../lib/chat-handler.mjs';
 import { SprintEngine } from '../lib/sprint-engine.mjs';
+import { DecisionEngine } from '../lib/decision-engine.mjs';
+import { migrate } from '../db/schema.mjs';
 import { logger } from '../lib/logger.mjs';
 import { runWithRequestId } from '../lib/request-id.mjs';
 
@@ -21,15 +23,19 @@ async function execute() {
 
   log.info(`Worker started for run: ${runId}`);
 
+  migrate();
   const providerManager = new ProviderManager({ log });
-  await providerManager.initDefaults();
+  // Without the user id, encrypted provider keys stored in the DB are never
+  // loaded and authenticated queued runs silently have no provider.
+  await providerManager.initDefaults(userId);
 
   const chatHandler = new ChatHandler(providerManager, { projectRoot, log });
+  const decisionEngine = new DecisionEngine(projectRoot, { log });
   // Queued runs execute here, not in server.mjs, so anything the orchestrator
   // needs must be constructed here too. Without the sprint engine the `review`
   // step dereferenced null and failed the run, so every plan containing a
   // review step was doomed whenever it went through the queue.
-  const sprintEngine = new SprintEngine(projectRoot, { log, chatHandler });
+  const sprintEngine = new SprintEngine(projectRoot, { log, chatHandler, decisionEngine });
   const orchestrator = new AgentOrchestrator(projectRoot, {
     log,
     providerManager,

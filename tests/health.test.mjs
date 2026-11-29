@@ -94,11 +94,12 @@ test('disk probe reports the data directory with byte counts', async () => {
   assert.ok(Number.isInteger(result.availableBytes) && result.availableBytes >= 0);
 });
 
-test('classifyDisk thresholds: warn below 512MB or 5%, ok at the boundary', () => {
+test('classifyDisk thresholds: warn below 512MB or 1%, ok at the boundary', () => {
   assert.equal(classifyDisk(10 * 1024 ** 3, 512 * 1024 ** 2), 'ok', 'exactly 512MB free is ok');
   assert.equal(classifyDisk(10 * 1024 ** 3, 512 * 1024 ** 2 - 1), 'warn', 'one byte under 512MB warns');
-  assert.equal(classifyDisk(100 * 1024 ** 3, 5 * 1024 ** 3), 'ok', 'exactly 5% free is ok');
-  assert.equal(classifyDisk(100 * 1024 ** 3, 4.9 * 1024 ** 3), 'warn', 'under 5% warns');
+  assert.equal(classifyDisk(100 * 1024 ** 3, 1 * 1024 ** 3), 'ok', 'exactly 1% free is ok');
+  assert.equal(classifyDisk(100 * 1024 ** 3, 0.8 * 1024 ** 3), 'warn', 'under 1% warns');
+  assert.equal(classifyDisk(100 * 1024 ** 3, 4.9 * 1024 ** 3), 'ok', '19GB free on a 1TB disk is not low');
   assert.equal(classifyDisk(0, 0), 'ok', 'unmeasurable volume does not alarm');
 });
 
@@ -206,6 +207,30 @@ test('/health survives a provider sweep that rejects', async () => {
   assert.equal(res.body.status, 'ok', 'db+disk healthy, so instance stays ready');
   assert.equal(res.body.dependencies.providers.status, 'error');
   assert.equal(res.body.providers[0].healthy, false);
+});
+
+test('/health reports planner mirror parity and degrades on drift', async () => {
+  const provider = {
+    health: async () => ({ ollama: { status: 'ok' } }),
+    list: () => [{ id: 'ollama', name: 'Ollama', enabled: true }],
+    getDefault: () => ({ id: 'ollama' }),
+  };
+  const inSync = mount((app) =>
+    registerHealthRoute(app, provider, () => ({
+      checkMirrorParity: async () => ({ inSync: true, jsonCount: 0, dbCount: 0, missing: [], extra: [] }),
+    })),
+  );
+  const okRes = await invoke(inSync.get('GET /health'), {});
+  assert.equal(okRes.body.dependencies.database.mirror.inSync, true);
+
+  const drifted = mount((app) =>
+    registerHealthRoute(app, provider, () => ({
+      checkMirrorParity: async () => ({ inSync: false, jsonCount: 1, dbCount: 0, missing: ['NOK-0001'], extra: [] }),
+    })),
+  );
+  const driftRes = await invoke(drifted.get('GET /health'), {});
+  assert.equal(driftRes.body.dependencies.database.mirror.inSync, false);
+  assert.equal(driftRes.body.status, 'degraded');
 });
 
 after(async () => {

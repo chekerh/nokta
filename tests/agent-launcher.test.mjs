@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
 import { isAdapterHeadless } from '../daemon/lib/agent-launcher.mjs';
 import { ProjectManager } from '../daemon/lib/project-manager.mjs';
+
+// ProjectManager persists to SQLite; keep that out of the repo's real .nokta store.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nokta-launcher-db-'));
+process.env.NOKTA_DATA_DIR = dataDir;
 
 test('isAdapterHeadless', () => {
   assert.equal(isAdapterHeadless('opencode'), true);
@@ -74,4 +81,10 @@ test('ProjectManager registry persists to database', async () => {
   assert.equal(registry.lastAdapter, 'opencode');
   assert.deepEqual(registry.preferredModels, ['gpt-4']);
   assert.equal(registry.linkedLinearId, 'LINEAR-DB');
+});
+
+after(async () => {
+  const { closeDb } = await import('../daemon/db/connection.mjs');
+  closeDb();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });

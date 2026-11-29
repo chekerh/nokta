@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
 import { registerLinearRoutes } from '../daemon/routes/linear.mjs';
 import { ProjectManager } from '../daemon/lib/project-manager.mjs';
+
+// ProjectManager persists to SQLite; keep that out of the repo's real .nokta store.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nokta-linear-db-'));
+process.env.NOKTA_DATA_DIR = dataDir;
 
 function mountLinearRoutes() {
   const routes = new Map();
@@ -82,4 +89,10 @@ test('ProjectManager Linear link updates registry', async () => {
   await pm.updateProjectRegistry(testRoot, 'opencode', [], [], '', 'LINEAR-TEAM-123');
   const after = await pm.getProjectRegistry(testRoot);
   assert.equal(after.linkedLinearId, 'LINEAR-TEAM-123');
+});
+
+after(async () => {
+  const { closeDb } = await import('../daemon/db/connection.mjs');
+  closeDb();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });

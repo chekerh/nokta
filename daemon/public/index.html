@@ -1035,6 +1035,7 @@
           <div class="nav-group-label">Build</div>
           <button class="nav-tab" data-tab="planner"><span class="icon"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="3" height="10" rx="1"/><rect x="6.5" y="3" width="3" height="7" rx="1"/><rect x="11" y="3" width="3" height="10" rx="1"/></svg></span> Kanban Board</button>
           <button class="nav-tab" data-tab="agents"><span class="icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 7-8H9z"/></svg></span> Agent Queue</button>
+          <button class="nav-tab" data-tab="fleet-control"><span class="icon"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="4" r="2"/><circle cx="13" cy="4" r="2"/><circle cx="8" cy="12" r="2"/><path d="M4.5 5.2 7 10M11.5 5.2 9 10M5 4h6"/></svg></span> Fleet Control</button>
           <button class="nav-tab" data-tab="chat"><span class="icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10v8H6l-3 3z"/></svg></span> Chat Console</button>
           <button class="nav-tab" data-tab="discover"><span class="icon"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M10.5 5.5 9 9l-3.5 1.5L7 7z"/></svg></span> Discovery</button>
           <div class="nav-group-label">Quality</div>
@@ -1351,6 +1352,55 @@
                 </div>
                 <div id="agentDetailBody"></div>
               </div>
+            </div>
+          </div>
+
+          <!-- Panel: Fleet Control (live terminal agents) -->
+          <div class="panel" id="panel-fleet-control">
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">🛰️ Fleet Control — Live Terminal Agents</span>
+                <div style="display: flex; gap: 10px">
+                  <button class="btn btn-sm" onclick="refreshFleetControl(true)">↻ Refresh</button>
+                  <select
+                    id="fleetMode"
+                    onchange="fleetSetMode(this.value)"
+                    style="height: 28px; font-size: 0.8rem"
+                    title="Supervisor mode"
+                  >
+                    <option value="observe">Observe only</option>
+                    <option value="assist">Assist (prompt on issue)</option>
+                    <option value="intercept">Intercept (stop + prompt)</option>
+                  </select>
+                </div>
+              </div>
+              <div id="fleetStatus" style="color: var(--text-3); font-size: 0.85rem; margin-bottom: 14px"></div>
+              <div id="fleetAlerts" style="margin-bottom: 14px"></div>
+              <div id="fleetAgents"></div>
+            </div>
+            <div class="card" style="margin-top: 16px">
+              <div class="card-title">✉️ Prompt an agent</div>
+              <p style="color: var(--text-3); font-size: 0.8rem">
+                Pick a session ID from the list below. <code>steer</code> injects into the running turn;
+                <code>queue</code> waits until it is idle.
+              </p>
+              <div class="input-group">
+                <label>Session ID (or paste from the list)</label>
+                <input id="fleetPromptAgent" placeholder="ses_..." style="width: 100%" />
+              </div>
+              <div class="input-group">
+                <label>Message</label>
+                <textarea id="fleetPromptText" style="min-height: 90px" placeholder="What should this agent do next?"></textarea>
+              </div>
+              <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap">
+                <select id="fleetDelivery" style="height: 30px; font-size: 0.85rem">
+                  <option value="steer">steer (inject now)</option>
+                  <option value="queue">queue (after current turn)</option>
+                </select>
+                <button class="btn btn-sm" onclick="fleetPrompt()">Send prompt</button>
+                <button class="btn btn-sm btn-ghost" onclick="fleetInterrupt()">Interrupt selected</button>
+              </div>
+              <div id="fleetResult" style="margin-top: 12px; font-size: 0.85rem"></div>
             </div>
           </div>
 

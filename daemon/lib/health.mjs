@@ -26,7 +26,10 @@ export function checkDatabase() {
 }
 
 const MIN_FREE_BYTES = 512 * 1024 * 1024; // 512 MB
-const MIN_FREE_RATIO = 0.05; // 5%
+// A large volume can be below 5% free while still having tens of GB available.
+// Warn only when the ratio is genuinely low; the absolute floor catches small
+// volumes that are nearly full.
+const MIN_FREE_RATIO = 0.01; // 1%
 
 // Pure decision so the threshold logic is testable without mocking statfs.
 export function classifyDisk(totalBytes, availableBytes) {
