@@ -41,6 +41,11 @@ const DEFAULT_CONFIG = {
   cooldownMs: 600000,
   autoActionSeverity: 'warning', // warning | critical
   includeSubagents: false,
+  // Only show sessions touched recently; the service has hundreds of historical
+  // root sessions that are not "agents running right now".
+  sessionMaxAgeMs: 24 * 60 * 60 * 1000,
+  // Never auto-act on the session that is driving Nokta itself.
+  ownSessionId: '',
 };
 
 function asNumber(value, fallback) {
@@ -64,7 +69,7 @@ export function parseProcessEnv(raw = '') {
 
 export function describeTerminal(env = {}) {
   if (env.TMUX || env.TMUX_PANE) {
-    return { type: 'tmux', id: env.TMUX_PANE || env.TMUX, detail: env.TERMINAL_PROGRAM || '' };
+    return { type: 'tmux', id: env.TMUX_PANE || env.TMUX, detail: env.TERM_PROGRAM || '' };
   }
   if (env.ITERM_SESSION_ID) return { type: 'iterm', id: env.ITERM_SESSION_ID, detail: '' };
   if (env.TERM_SESSION_ID) return { type: 'terminal-app', id: env.TERM_SESSION_ID, detail: '' };
@@ -169,9 +174,23 @@ export class OpenCodeServiceClient extends EventEmitter {
     return data;
   }
 
-  async listSessions() {
-    const res = await this.request('GET', '/api/session');
-    return Array.isArray(res?.data) ? res.data : [];
+  // The service defaults to the newest 50 sessions. Walk pages so agents in
+  // older tabs are still visible, and filter root sessions server-side when
+  // subagents are not wanted.
+  async listSessions({ limit = 200, parentID, maxPages = 2, archived = 'false' } = {}) {
+    const all = [];
+    let cursor = null;
+    for (let page = 0; page < maxPages; page++) {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (parentID !== undefined) params.set('parentID', parentID);
+      if (archived) params.set('archived', archived);
+      if (cursor) params.set('cursor', cursor);
+      const res = await this.request('GET', `/api/session?${params.toString()}`);
+      if (Array.isArray(res?.data)) all.push(...res.data);
+      cursor = res?.cursor?.next || null;
+      if (!cursor) break;
+    }
+    return all;
   }
 
   async activeSessions() {
@@ -197,7 +216,7 @@ export class OpenCodeServiceClient extends EventEmitter {
   }
 
   async interrupt(id) {
-    return this.request('POST', `/api/session/${encodeURIComponent(id)}/interrupt`, {});
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/interrupt`);
   }
 }
 
@@ -222,6 +241,9 @@ export function scanAgentProcesses({ exec = execFileSync } = {}) {
         KNOWN_HARNESSES.find((name) => base === name) ||
         KNOWN_HARNESSES.find((name) => firstArg === name);
       if (!harness) continue;
+      // GUI app helpers (Electron renderers, crash handlers) share the CLI
+      // binary name but are not coding sessions.
+      if (/\/Applications\/|\.app\/Contents\//.test(args)) continue;
       // Serving processes and one-shot headless runs are not interactive
       // sessions sitting in a terminal, so they are not part of the fleet.
       if (/\bserve\b/.test(args) || /\brun\s+--print\b/.test(args)) continue;
@@ -246,6 +268,7 @@ export function scanAgentProcesses({ exec = execFileSync } = {}) {
       } catch {
         /* process may have exited */
       }
+      if (cwd === '/') continue; // root-cwd helpers are not project sessions
       const env = parseProcessEnv(envRaw);
       out.push({
         pid: Number(pid),
@@ -284,6 +307,14 @@ export class FleetControl extends EventEmitter {
     this.now = now;
     this.exec = exec;
     this.config = { ...DEFAULT_CONFIG, ...config };
+    // Read at construction time: the daemon loads .env after this module is
+    // evaluated, so a module-level default would miss NOKTA_OWN_SESSION_ID.
+    if (!this.config.ownSessionId && process.env.NOKTA_OWN_SESSION_ID) {
+      this.config.ownSessionId = process.env.NOKTA_OWN_SESSION_ID;
+    }
+    // Absolute kill switch: no auto-action from any path, including manual
+    // refreshes and `fleet status`.
+    if (process.env.NOKTA_FLEET_SUPERVISOR === 'false') this.config.mode = 'observe';
     this.client = new OpenCodeServiceClient({
       baseUrl: baseUrl || discoverServiceUrl({ exec }),
       password: password === undefined ? servicePassword() : password,
@@ -297,6 +328,7 @@ export class FleetControl extends EventEmitter {
     this.error = null;
     this._previous = new Map();
     this._lastAction = new Map();
+    this._lastAlert = new Map();
     this._timer = null;
     this._polling = false;
   }
@@ -312,6 +344,14 @@ export class FleetControl extends EventEmitter {
       this.actions = Array.isArray(data.actions) ? data.actions.slice(-200) : [];
       if (data.config && typeof data.config === 'object') {
         this.config = { ...this.config, ...data.config };
+      }
+      if (process.env.NOKTA_FLEET_SUPERVISOR === 'false') this.config.mode = 'observe';
+      if (process.env.NOKTA_OWN_SESSION_ID) this.config.ownSessionId = process.env.NOKTA_OWN_SESSION_ID;
+      if (data.lastAlert && typeof data.lastAlert === 'object') {
+        this._lastAlert = new Map(Object.entries(data.lastAlert));
+      }
+      if (data.lastAction && typeof data.lastAction === 'object') {
+        this._lastAction = new Map(Object.entries(data.lastAction));
       }
     } catch {
       /* first run or corrupt state: start clean */
@@ -338,6 +378,8 @@ export class FleetControl extends EventEmitter {
       })),
       alerts: this.alerts.slice(-200),
       actions: this.actions.slice(-200),
+      lastAlert: Object.fromEntries(this._lastAlert),
+      lastAction: Object.fromEntries(this._lastAction),
     });
   }
 
@@ -346,6 +388,7 @@ export class FleetControl extends EventEmitter {
     for (const [key, value] of Object.entries(patch)) {
       if (allowed.includes(key)) this.config[key] = value;
     }
+    if (process.env.NOKTA_FLEET_SUPERVISOR === 'false') this.config.mode = 'observe';
     return { ...this.config };
   }
 
@@ -353,7 +396,9 @@ export class FleetControl extends EventEmitter {
     return { ...this.config };
   }
 
-  async refresh() {
+  // Read-only callers (dashboard refresh, `fleet status`) must never trigger
+  // supervisor writes. Only the background poller passes supervise:true.
+  async refresh({ supervise = true } = {}) {
     if (this._polling) return this.snapshot();
     this._polling = true;
     try {
@@ -367,11 +412,35 @@ export class FleetControl extends EventEmitter {
         this.agents = [];
         return this.snapshot();
       }
-      const [sessions, active, processes] = await Promise.all([
-        this.client.listSessions(),
+      const [allSessions, active, processes] = await Promise.all([
+        this.client.listSessions(
+          this.config.includeSubagents
+            ? { limit: 200, maxPages: 2 }
+            : { limit: 200, maxPages: 2, parentID: 'null' },
+        ),
         this.client.activeSessions(),
         Promise.resolve(scanAgentProcesses({ exec: this.exec })),
       ]);
+      // A running session may fall outside the first page; make sure every
+      // active session is represented, fetching at most a handful of details.
+      let sessions = allSessions;
+      const knownIds = new Set(sessions.map((s) => s.id));
+      for (const id of Object.keys(active)) {
+        if (knownIds.has(id)) continue;
+        try {
+          const detail = await this.client.getSession(id);
+          if (detail) sessions.push(detail);
+        } catch {
+          /* service may have dropped the session between the two calls */
+        }
+      }
+
+      // Keep only agents touched recently (plus every currently running one).
+      const cutoff = this.now() - this.config.sessionMaxAgeMs;
+      sessions = sessions.filter(
+        (s) => active[s.id] || (s.time?.updated || 0) >= cutoff,
+      );
+
       const byDir = new Map();
       for (const proc of processes) {
         if (!proc.cwd) continue;
@@ -380,48 +449,49 @@ export class FleetControl extends EventEmitter {
         byDir.get(key).push(proc);
       }
 
-      const detailCache = new Map();
       const matchedPids = new Set();
+      const sessionDirs = new Set();
       const agents = [];
       for (const session of sessions) {
         if (session.parentID && !this.config.includeSubagents) continue;
         const state = active[session.id] ? 'running' : 'idle';
-        let detail = session;
-        if (state === 'running' || !session.location?.directory) {
-          try {
-            if (!detailCache.has(session.id)) {
-              detailCache.set(session.id, await this.client.getSession(session.id));
-            }
-            detail = detailCache.get(session.id) || session;
-          } catch {
-            /* list payload is still usable when a detail call fails */
-          }
-        }
-        const cwd = detail.location?.directory || session.location?.directory || null;
+        // The list payload already carries location/tokens/time/cost/model;
+        // per-session detail calls were redundant and could stall a poll for
+        // minutes when the service was slow.
+        const cwd = session.location?.directory || null;
         const key = normalizeDir(cwd);
+        if (key) sessionDirs.add(key);
         const matches = key ? byDir.get(key) || [] : [];
-        const proc = matches[0] || null;
-        if (proc) matchedPids.add(proc.pid);
+        for (const match of matches) matchedPids.add(match.pid);
+        const ambiguous = matches.length > 1;
+        const terminal = ambiguous
+          ? {
+              type: 'ambiguous',
+              id: matches.map((m) => m.pid).join(','),
+              detail: `${matches.length} terminals in this directory`,
+            }
+          : (matches[0]?.terminal || { type: 'service', id: '', detail: '' });
         const tokens = {
-          input: detail.tokens?.input || 0,
-          output: detail.tokens?.output || 0,
-          reasoning: detail.tokens?.reasoning || 0,
-          cacheRead: detail.tokens?.cache?.read || 0,
+          input: session.tokens?.input || 0,
+          output: session.tokens?.output || 0,
+          reasoning: session.tokens?.reasoning || 0,
+          cacheRead: session.tokens?.cache?.read || 0,
         };
         agents.push({
           id: session.id,
-          title: session.title || detail.title || '(untitled session)',
+          title: session.title || '(untitled session)',
           cwd,
           project: cwd ? path.basename(cwd) : null,
-          agent: session.agent || detail.agent || 'build',
-          model: session.model || detail.model || null,
+          agent: session.agent || 'build',
+          model: session.model || null,
           state,
-          outcome: session.outcome || detail.outcome || null,
+          outcome: session.outcome || null,
           tokens,
-          cost: session.cost || detail.cost || 0,
-          time: detail.time || session.time || {},
-          terminal: proc?.terminal || { type: 'service', id: '', detail: '' },
-          pid: proc?.pid || null,
+          cost: session.cost || 0,
+          time: session.time || {},
+          terminal,
+          pid: ambiguous ? null : (matches[0]?.pid || null),
+          attribution: ambiguous ? 'heuristic' : (matches[0] ? 'process' : 'service'),
           parentId: session.parentID || null,
           controllable: true,
         });
@@ -431,6 +501,10 @@ export class FleetControl extends EventEmitter {
       // carry terminal attribution but are not promptable through this bridge.
       for (const proc of processes) {
         if (matchedPids.has(proc.pid)) continue;
+        // A second OpenCode tab in a directory already represented by a
+        // session is not an "external" agent — it is the same tab, and
+        // emitting it would create a phantom, non-controllable duplicate.
+        if (proc.harness === 'opencode' && proc.cwd && sessionDirs.has(normalizeDir(proc.cwd))) continue;
         agents.push({
           id: `pid:${proc.pid}`,
           title: `${proc.harness} — ${proc.command.slice(0, 60)}`,
@@ -459,7 +533,7 @@ export class FleetControl extends EventEmitter {
       this.lastPoll = new Date(this.now()).toISOString();
       this.error = null;
       const alerts = this._analyze(agents);
-      if (this.config.mode !== 'observe') {
+      if (supervise && this.config.mode !== 'observe') {
         for (const alert of alerts) {
           await this._maybeAutoAct(alert);
         }
@@ -481,7 +555,9 @@ export class FleetControl extends EventEmitter {
     for (const agent of agents) {
       const key = agent.id;
       const previous = this._previous.get(key);
-      const lastActivity = agent.time?.busy || agent.time?.updated || 0;
+      // `busy` is the turn start; `updated` advances while the agent works.
+      // Using `busy` here reported every long turn as stalled.
+      const lastActivity = agent.time?.updated || agent.time?.busy || 0;
       const idleFor = lastActivity ? now - lastActivity : 0;
       const tokenTotal = agent.tokens.input + agent.tokens.output + agent.tokens.reasoning;
       const tokenDelta = previous ? tokenTotal - previous.tokenTotal : 0;
@@ -514,8 +590,12 @@ export class FleetControl extends EventEmitter {
       }
 
       for (const item of kinds) {
-        const alert = {
-          id: `${agent.id}:${item.kind}:${Math.floor(now / this.config.cooldownMs)}`,
+        const alertKey = `${agent.id}:${item.kind}`;
+        const lastAlert = this._lastAlert.get(alertKey) || 0;
+        if (now - lastAlert < this.config.cooldownMs) continue;
+        this._lastAlert.set(alertKey, now);
+        fresh.push({
+          id: alertKey,
           agentId: agent.id,
           title: agent.title,
           cwd: agent.cwd,
@@ -524,16 +604,14 @@ export class FleetControl extends EventEmitter {
           severity: item.severity,
           detail: item.detail,
           at: new Date(now).toISOString(),
-        };
-        fresh.push(alert);
+        });
       }
       this._previous.set(key, { tokenTotal, state: agent.state, at: now });
     }
     for (const id of this._previous.keys()) {
       if (!agents.some((a) => a.id === id)) this._previous.delete(id);
     }
-    const known = new Set(this.alerts.map((a) => a.id));
-    const newAlerts = fresh.filter((a) => !known.has(a.id));
+    const newAlerts = fresh;
     if (newAlerts.length > 0) {
       this.alerts.push(...newAlerts);
       this.alerts = this.alerts.slice(-200);
@@ -546,6 +624,8 @@ export class FleetControl extends EventEmitter {
   }
 
   async _maybeAutoAct(alert) {
+    // Never steer or interrupt the session that is driving Nokta itself.
+    if (this.config.ownSessionId && alert.agentId === this.config.ownSessionId) return;
     const rank = SEVERITY_RANK[alert.severity] || 0;
     const threshold = SEVERITY_RANK[this.config.autoActionSeverity] ?? 1;
     if (rank < threshold) return;
@@ -580,22 +660,38 @@ export class FleetControl extends EventEmitter {
       throw new Error('agentId and non-empty text are required');
     }
     if (text.length > 20000) throw new Error('prompt text exceeds 20000 characters');
-    const agent = this.agents.find((a) => a.id === agentId) || (await this.client.getSession(agentId));
-    await this.client.prompt(agentId, text, {
-      delivery,
-      metadata: { ...(metadata || {}), nokta: true, reason },
-    });
+    const agent = this.agents.find((a) => a.id === agentId);
+    if (!agent || agent.controllable === false) {
+      throw new Error(`Agent ${agentId} is not a controllable OpenCode session`);
+    }
+    if (this.config.ownSessionId && agentId === this.config.ownSessionId && reason.startsWith('supervisor:')) {
+      throw new Error('Supervisor cannot prompt its own session');
+    }
     const action = {
       type: 'prompt',
       agentId,
-      title: agent?.title || null,
-      cwd: agent?.cwd || null,
+      title: agent.title,
+      cwd: agent.cwd,
       delivery,
       reason,
       preview: text.slice(0, 300),
       at: new Date(this.now()).toISOString(),
       ok: true,
     };
+    try {
+      await this.client.prompt(agentId, text, {
+        delivery,
+        metadata: { ...(metadata || {}), nokta: true, reason },
+      });
+    } catch (err) {
+      action.ok = false;
+      action.error = err.message;
+      this.actions.push(action);
+      this.actions = this.actions.slice(-200);
+      this.emit('fleet:event', { type: 'prompt', action });
+      await this.persist();
+      throw err;
+    }
     this.actions.push(action);
     this.actions = this.actions.slice(-200);
     this.emit('fleet:event', { type: 'prompt', action });
@@ -606,6 +702,9 @@ export class FleetControl extends EventEmitter {
   async interrupt({ agentId, reason = 'manual' } = {}) {
     if (!agentId) throw new Error('agentId is required');
     const agent = this.agents.find((a) => a.id === agentId);
+    if (!agent || agent.controllable === false) {
+      throw new Error(`Agent ${agentId} is not a controllable OpenCode session`);
+    }
     const result = await this.client.interrupt(agentId);
     const action = {
       type: 'interrupt',
@@ -637,14 +736,18 @@ export class FleetControl extends EventEmitter {
     };
   }
 
-  async start() {
+  async start({ unref = true, supervise = true } = {}) {
     await this.loadState();
     const interval = asNumber(this.config.pollMs, DEFAULT_CONFIG.pollMs);
     this._timer = setInterval(() => {
-      this.refresh().catch((err) => this.log.warn('Fleet poll failed', { error: err.message }));
+      this.refresh({ supervise }).catch((err) =>
+        this.log.warn('Fleet poll failed', { error: err.message }),
+      );
     }, interval);
-    this._timer.unref?.();
-    await this.refresh();
+    // The daemon has an HTTP server keeping the loop alive; a standalone CLI
+    // watcher needs the timer referenced or it exits immediately.
+    if (unref) this._timer.unref?.();
+    await this.refresh({ supervise });
     return this;
   }
 

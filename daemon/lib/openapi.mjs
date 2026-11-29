@@ -126,9 +126,6 @@ export function getOpenApiSpec(version = '0.2.0') {
           responses: { 200: { description: 'Gate evaluation results' } },
         },
       },
-      '/api/v1/gates/status': {
-        get: { summary: 'Current gate status for the project', responses: { 200: { description: 'Gate status' } } },
-      },
       '/api/v1/trail': {
         get: { summary: 'Get trail state', responses: { 200: { description: 'Trail index and active session' } } },
       },

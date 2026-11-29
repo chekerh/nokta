@@ -8,6 +8,7 @@
  * - Link agent runs to Linear issues
  */
 
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { launchAgent } from './agent-launcher.mjs';
 
 const LINEAR_API_URL = 'https://api.linear.app/graphql';
@@ -176,12 +177,10 @@ export async function getLinearStates(apiKey, teamId) {
  */
 export function createLinearWebhookHandler({ projectManager, orchestrator, log }) {
   return async (req, res) => {
-    // Verify webhook signature if secret is configured
-    if (LINEAR_WEBHOOK_SECRET) {
-      const signature = req.headers['linear-signature'];
-      if (!signature || !verifySignature(req.body, signature)) {
-        return res.status(401).json({ error: 'Invalid signature' });
-      }
+    // Fail closed: unsigned webhooks must never be able to launch agents.
+    // Verify HMAC over the *raw* bytes, not the parsed body.
+    if (!verifySignature(req.rawBody, req.headers['linear-signature'])) {
+      return res.status(401).json({ error: 'Invalid signature' });
     }
 
     const { action, type, data } = req.body;
@@ -274,15 +273,20 @@ async function handleIssueUpdate(issue, { projectManager, _orchestrator, log }) 
 /**
  * Verify Linear webhook signature
  *
- * @param {Object} payload - Request body
- * @param {string} signature - Signature header
+ * @param {Buffer|string} rawBody - Raw request bytes (req.rawBody)
+ * @param {string} signature - Hex HMAC-SHA256 from the linear-signature header
  * @returns {boolean} Valid signature
  */
-function verifySignature(_payload, _signature) {
-  // Linear uses HMAC-SHA256 with the webhook secret
-  // Implementation depends on Linear's exact signature format
-  // For now, return true if no secret configured
-  return !LINEAR_WEBHOOK_SECRET;
+function verifySignature(rawBody, signature) {
+  if (!LINEAR_WEBHOOK_SECRET || !rawBody || !signature) return false;
+  const expected = createHmac('sha256', LINEAR_WEBHOOK_SECRET).update(rawBody).digest();
+  let provided;
+  try {
+    provided = Buffer.from(String(signature), 'hex');
+  } catch {
+    return false;
+  }
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
 /**

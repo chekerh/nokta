@@ -119,6 +119,22 @@ export function verifyToken(token) {
   }
 }
 
+// A signed JWT is not enough: a deleted user or a credential change (which
+// bumps token_version) must invalidate it everywhere, including the global
+// gate and SSE streams that do not call authMiddleware.
+export function verifyAccessToken(token) {
+  const payload = verifyToken(token);
+  if (!payload) return null;
+  try {
+    const user = prepare('SELECT id, token_version FROM users WHERE id = ?').get(payload.sub);
+    if (!user) return null;
+    if ((payload.tv ?? 0) !== (user.token_version ?? 0)) return null;
+    return { ...payload, user };
+  } catch {
+    return null;
+  }
+}
+
 // One place to pull the bearer token off a request. The scheme match is
 // case-insensitive per RFC 7235 — `Bearer ` alone rejected `bearer <token>`.
 // Anchored so a non-Bearer scheme (`Basic …`) is rejected rather than passed

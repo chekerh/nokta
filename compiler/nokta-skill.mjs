@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,11 +82,15 @@ async function main() {
     if (!fs.existsSync(repoDir)) {
       if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
       console.log('  Cloning repository...');
-      execSync(`git clone --depth 1 "${url}" "${repoDir}"`, { stdio: 'inherit', timeout: 120000 });
+      if (!/^https:\/\//.test(url)) throw new Error('Only https:// skill sources are supported');
+      execFileSync('git', ['clone', '--depth', '1', url, repoDir], {
+        stdio: 'inherit',
+        timeout: 120000,
+      });
     } else {
       console.log('  Repository already cached, pulling latest...');
       try {
-        execSync(`cd "${repoDir}" && git pull --ff-only`, { stdio: 'pipe', timeout: 30000 });
+        execFileSync('git', ['-C', repoDir, 'pull', '--ff-only'], { stdio: 'pipe', timeout: 30000 });
       } catch {}
     }
 

@@ -26,8 +26,8 @@ const READ_COMMANDS = new Set([
   'sort',
   'uniq',
   'cut',
-  'awk',
-  'sed',
+  // awk and sed are deliberately absent: their script languages can execute
+  // commands (`awk BEGIN{system(...)}`, GNU sed `e`) without any shell syntax.
   'tr',
   'diff',
   'basename',
@@ -57,8 +57,7 @@ const READ_FILTERS = new Set([
   'grep',
   'cut',
   'tr',
-  'sed',
-  'awk',
+  // sed/awk removed for the same reason as above.
   'jq',
   'cat',
   'fgrep',
@@ -68,26 +67,71 @@ const READ_FILTERS = new Set([
 // Deny the shell metacharacters that make an allowlist meaningless.
 const SHELL_UNSAFE = /[;&<>`$(){}\[\]!*?\\\n\r]/;
 
-// True only if every stage of the pipeline is a permitted read command. This
-// still allows `git ls-files | head -50` while rejecting `git ls-files | sh`.
-export function isReadOnlyCommand(command) {
-  if (typeof command !== 'string' || !command.trim()) return false;
-  if (SHELL_UNSAFE.test(command)) return false;
-  const stages = command.split('|').map((s) => s.trim());
-  return stages.every((stage, index) => {
-    const parts = stage.split(/\s+/);
-    const program = parts[0];
-    if (program === 'git') {
-      if (index !== 0) return false;
-      // The subcommand is the first argument after `git` that is not a global
-      // flag. parts[0] is 'git' itself, which is why this skips index 0.
-      const sub = parts.slice(1).find((p) => !p.startsWith('-'));
-      return GIT_READ_SUBCOMMANDS.has(sub);
+// Split a stage into argv without a shell. Quotes only group characters; they
+// never trigger expansion or execution.
+function tokenizeStage(stage) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  for (const char of stage) {
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
     }
-    // Only the first stage may be a plain read command; the rest are filters.
-    if (index === 0) return READ_COMMANDS.has(program);
-    return READ_FILTERS.has(program);
-  });
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (current) tokens.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (quote) return null;
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+// Flags whose names hide write/execute behaviour even on a read subcommand.
+const WRITE_FLAGS = /^(--output=|-o$|^-o.|--exec=|--exec$|-[a-zA-Z]*o\S*)/;
+
+/**
+ * Parse a read-only command into an array of argv arrays (one per pipeline
+ * stage), or null when it is not permitted. Execution uses these argv arrays
+ * directly — never `bash -c` — so the allowlist cannot be re-parsed by a
+ * shell into something else.
+ */
+export function parseReadOnlyCommand(command) {
+  if (typeof command !== 'string' || !command.trim()) return null;
+  if (SHELL_UNSAFE.test(command)) return null;
+  const stages = command.split('|').map((s) => s.trim());
+  const parsed = [];
+  for (const [index, stage] of stages.entries()) {
+    const argv = tokenizeStage(stage);
+    if (!argv?.length) return null;
+    const program = argv[0];
+    if (program === 'git') {
+      if (index !== 0) return null;
+      const sub = argv.slice(1).find((p) => !p.startsWith('-'));
+      if (!GIT_READ_SUBCOMMANDS.has(sub)) return null;
+      if (argv.some((arg) => WRITE_FLAGS.test(arg))) return null;
+      // Branch listing is read-only; branch mutation is not.
+      if (sub === 'branch' && argv.slice(1).some((a) => /^-[dDmM]$/.test(a))) return null;
+    } else {
+      const allowed = index === 0 ? READ_COMMANDS : READ_FILTERS;
+      if (!allowed.has(program)) return null;
+      if (program === 'find' && argv.some((a) => /^-(exec|execdir|ok|okdir|delete)$/.test(a))) return null;
+    }
+    parsed.push(argv);
+  }
+  return parsed;
+}
+
+export function isReadOnlyCommand(command) {
+  return parseReadOnlyCommand(command) !== null;
 }
 
 export function selectChangedTestFiles(projectRoot) {
@@ -241,21 +285,37 @@ export async function executeStep(run, step, context = {}) {
         const projectRoot = path.resolve(context.projectRoot || process.cwd());
         const chunks = [];
         for (const command of commands) {
-          if (typeof command !== 'string' || !isReadOnlyCommand(command)) {
+          const stages = parseReadOnlyCommand(command);
+          if (!stages) {
             throw new Error(`Command not permitted in inspect step: ${String(command).slice(0, 120)}`);
           }
-          const { stdout, stderr } = spawnSync('bash', ['-c', command], {
-            cwd: projectRoot,
-            encoding: 'utf8',
-            timeout: step.timeout || 20000,
-            maxBuffer: 4 * 1024 * 1024,
-            env: createSafeEnv(),
-          });
+          let input;
+          let stdout = '';
+          let stderr = '';
+          let failed = false;
+          for (const [program, ...args] of stages) {
+            const result = spawnSync(program, args, {
+              cwd: projectRoot,
+              encoding: 'utf8',
+              timeout: step.timeout || 20000,
+              maxBuffer: 4 * 1024 * 1024,
+              env: createSafeEnv(),
+              ...(input === undefined ? {} : { input }),
+            });
+            stdout = result.stdout || '';
+            stderr = (result.stderr || '') + (stderr ? `\n${stderr}` : '');
+            if (result.error || result.status !== 0) {
+              failed = true;
+              break;
+            }
+            input = stdout;
+          }
+          if (failed && !stdout.trim() && !stderr.trim()) {
+            stderr = `command exited unsuccessfully: ${command}`;
+          }
           if (stdout?.trim()) chunks.push(`$ ${command}\n${stdout.trim().slice(0, 20000)}`);
           if (stderr?.trim()) chunks.push(`$ ${command} (stderr)\n${stderr.trim().slice(0, 2000)}`);
-          if (stdout === null && stderr === null) {
-            chunks.push(`$ ${command}\n(no output)`);
-          }
+          if (stdout === '' && stderr === '') chunks.push(`$ ${command}\n(no output)`);
         }
         stepResult.output = chunks.join('\n\n') || '(no output)';
         stepResult.meta = { readOnly: true, commands: commands.length };
@@ -284,7 +344,10 @@ export async function executeStep(run, step, context = {}) {
           throw new Error('Destructive shell command blocked by security guard');
         }
         let cwd = step.cwd ? path.resolve(projectRoot, step.cwd) : projectRoot;
-        if (!cwd.startsWith(projectRoot)) {
+        // String-prefix containment accepts sibling directories such as
+        // /repo-evil when projectRoot is /repo. Compare path segments instead.
+        const relCwd = path.relative(projectRoot, cwd);
+        if (relCwd.startsWith('..') || path.isAbsolute(relCwd)) {
           cwd = projectRoot;
         }
         // A missing cwd makes spawnSync fail with a misleading
@@ -599,21 +662,31 @@ export async function executeStep(run, step, context = {}) {
 }
 
 async function evaluateCondition(condition, context) {
+  const cwd = path.resolve(context.projectRoot || process.cwd());
+  const git = (args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5000 }).trim();
   if (condition === 'git:hasChanges') {
     try {
-      const status = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8', timeout: 5000 });
-      return status.trim().length > 0;
+      return git(['status', '--porcelain']).length > 0;
     } catch {
       return false;
     }
   }
-  if (condition === 'git:onBranch') {
-    return true;
+  if (condition === 'git:onBranch' || condition?.startsWith?.('git:onBranch:')) {
+    const expected = condition.includes(':')
+      ? condition.slice('git:onBranch:'.length)
+      : context.branch || context.expectedBranch;
+    try {
+      const actual = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+      // Bare `git:onBranch` without an expected name means "in a git repo".
+      return expected ? actual === expected : Boolean(actual);
+    } catch {
+      return false;
+    }
   }
   if (condition?.startsWith?.('file:exists:')) {
     const fp = condition.slice('file:exists:'.length);
     try {
-      await fs.access(path.resolve(context.projectRoot || process.cwd(), fp));
+      await fs.access(path.resolve(cwd, fp));
       return true;
     } catch {
       return false;
@@ -623,5 +696,7 @@ async function evaluateCondition(condition, context) {
     const envVar = condition.slice('env:'.length);
     return Boolean(process.env[envVar]);
   }
-  return true;
+  // Unknown guards must fail closed; silently passing them made `failOnFalse`
+  // meaningless and let plans run in the wrong state.
+  return false;
 }

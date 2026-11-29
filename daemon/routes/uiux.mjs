@@ -1,6 +1,7 @@
 import { execFile as execFileCb } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { asyncHandler, AppError } from '../lib/route-utils.mjs';
 import { authMiddleware } from '../lib/auth.mjs';
@@ -16,10 +17,16 @@ import {
 } from '../lib/schemas.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const UIUX_DOMAINS = new Set([
+  'style', 'color', 'chart', 'landing', 'product', 'ux', 'typography',
+  'icons', 'gsap', 'react', 'web', 'google-fonts',
+]);
 const SCRIPT_PATH = [
   path.resolve(process.cwd(), 'upstream', 'ui-ux-pro-max-skill', 'src', 'ui-ux-pro-max', 'scripts', 'search.py'),
   path.resolve(__dirname, '..', '..', 'upstream', 'ui-ux-pro-max-skill', 'src', 'ui-ux-pro-max', 'scripts', 'search.py'),
-].find((p) => existsSync(p)) || path.resolve(process.cwd(), 'upstream', 'ui-ux-pro-max-skill', 'src', 'ui-ux-pro-max', 'scripts', 'search.py');
+  path.join(os.homedir(), '.agents', 'skills', 'ui-ux-pro-max', 'scripts', 'search.py'),
+  path.join(os.homedir(), '.claude', 'skills', 'ui-ux-pro-max', 'scripts', 'search.py'),
+].find((p) => existsSync(p)) || path.join(os.homedir(), '.agents', 'skills', 'ui-ux-pro-max', 'scripts', 'search.py');
 
 function runPythonScript(args) {
   return new Promise((resolve, reject) => {
@@ -59,21 +66,20 @@ export function registerUiUxRoutes(app, log, sprintEngine) {
     authMiddleware(false),
     validateBody(UiuxSearchSchema),
     asyncHandler(async (req, res) => {
-      const { query, domain, stack, limit = 3, category } = req.body || {};
+      const { query, domain, stack, limit = 3 } = req.body || {};
       if (!query) throw new AppError('query is required', 400);
 
       const args = [query, '--json'];
-      if (domain) {
-        args.push('--domain', domain);
+      // The installed script has no `ui` domain and no `--category` flag.
+      const normalizedDomain = domain === 'ui' ? 'ux' : domain;
+      if (normalizedDomain && UIUX_DOMAINS.has(normalizedDomain)) {
+        args.push('--domain', normalizedDomain);
       }
       if (stack) {
         args.push('--stack', stack);
       }
       if (limit) {
-        args.push('--max-results', String(limit));
-      }
-      if (category) {
-        args.push('--category', category);
+        args.push('--max-results', String(Math.min(20, Math.max(1, Number(limit) || 3))));
       }
 
       try {
@@ -98,15 +104,13 @@ export function registerUiUxRoutes(app, log, sprintEngine) {
     authMiddleware(false),
     validateBody(UiuxDesignSystemSchema),
     asyncHandler(async (req, res) => {
-      const { query, projectName = 'My Project', format = 'markdown', persist = false, includeExamples = true } = req.body || {};
+      const { query, projectName = 'My Project', format = 'markdown', persist = false } = req.body || {};
       if (!query) throw new AppError('query/keywords is required', 400);
 
       const args = [query, '--design-system', '--format', format, '--project-name', projectName];
       if (persist) {
-        args.push('--persist');
-      }
-      if (includeExamples) {
-        args.push('--include-examples');
+        // The installed script requires --output-dir alongside --persist.
+        args.push('--persist', '--output-dir', process.cwd());
       }
 
       try {
@@ -186,7 +190,7 @@ export function registerUiUxRoutes(app, log, sprintEngine) {
       try {
         // Query for component patterns
         const query = `${functionality} component UI interface`;
-        const searchResults = await runPythonScript([query, '--json', '--max-results', '10', '--domain', 'ui']);
+        const searchResults = await runPythonScript([query, '--json', '--max-results', '10', '--domain', 'ux']);
 
         let searchParsed;
         try {

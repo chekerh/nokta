@@ -65,6 +65,27 @@ export class AgentJobQueue extends EventEmitter {
     });
   }
 
+  // Remove a still-queued job and stop an in-flight worker. Without this, a
+  // cancelled run was later started by a worker and flipped back to 'running'.
+  cancel(runId) {
+    let removedQueued = 0;
+    this._queue = this._queue.filter((job) => {
+      if (job.runId !== runId) return true;
+      removedQueued++;
+      job.reject(new Error(`Job cancelled: ${runId}`));
+      return false;
+    });
+    const worker = this._active.get(runId);
+    if (worker) {
+      try {
+        worker.kill('SIGTERM');
+      } catch {}
+      this._active.delete(runId);
+    }
+    this.emit('job:cancelled', { runId, removedQueued, interrupted: Boolean(worker) });
+    return { removedQueued, interrupted: Boolean(worker) };
+  }
+
   getStatus(runId) {
     if (this._active.has(runId)) return 'running';
     if (this._queue.some((j) => j.runId === runId)) return 'queued';

@@ -21,59 +21,50 @@ export async function setupContinuousLearningV2({ projectRoot, log }) {
   await fs.copyFile(path.join(__dirname, 'hooks', 'observe.sh'), hookDest);
   await fs.chmod(hookDest, 0o755);
 
-  const hookConfig = {
-    PreToolUse: [
-      {
-        matcher: '*',
-        hooks: [
-          {
-            type: 'command',
-            command: '~/.config/opencode/skills/continuous-learning-v2/hooks/observe.sh',
-          },
-        ],
-      },
-    ],
-    PostToolUse: [
-      {
-        matcher: '*',
-        hooks: [
-          {
-            type: 'command',
-            command: '~/.config/opencode/skills/continuous-learning-v2/hooks/observe.sh',
-          },
-        ],
-      },
-    ],
-  };
+  // Installing into the global ~/.claude/settings.json is an explicit opt-in:
+  // daemon smoke tests and temporary projects must not rewrite a user's hooks.
+  if (process.env.NOKTA_CLV2_INSTALL_HOOKS === 'true') {
+    // Point at the file we actually copied, and give it the project root so
+    // observations land in `.clv2/` even when the hook runs from another cwd.
+    const hookCommand = `NOKTA_CLV2_PROJECT_ROOT="${path.resolve(projectRoot)}" "$HOME/.claude/hooks/observe.sh"`;
+    const hookEntry = () => ({
+      matcher: '*',
+      description: 'nokta-observe',
+      hooks: [{ type: 'command', command: hookCommand }],
+    });
+    const hookConfig = { PreToolUse: [hookEntry()], PostToolUse: [hookEntry()] };
 
-  let settingsExists = false;
-  let settingsContent = '{}';
-  try {
-    await fs.access(settingsPath);
-    settingsExists = true;
-    settingsContent = await fs.readFile(settingsPath, 'utf8');
-  } catch {}
-
-  if (settingsExists) {
+    let settingsExists = false;
+    let settingsContent = '{}';
     try {
-      const existingSettings = JSON.parse(settingsContent);
-      const hasHooks = existingSettings.hooks &&
-        (existingSettings.hooks.PreToolUse || existingSettings.hooks.PostToolUse);
-      if (!hasHooks) {
-        const merged = {
-          ...existingSettings,
-          hooks: {
-            PreToolUse: hookConfig.PreToolUse,
-            PostToolUse: hookConfig.PostToolUse,
-          },
-        };
-        await fs.writeFile(settingsPath, JSON.stringify(merged, null, 2));
+      await fs.access(settingsPath);
+      settingsExists = true;
+      settingsContent = await fs.readFile(settingsPath, 'utf8');
+    } catch {}
+
+    if (settingsExists) {
+      try {
+        const existingSettings = JSON.parse(settingsContent);
+        existingSettings.hooks = existingSettings.hooks || {};
+        // Append our observer instead of skipping when another tool already
+        // installed hooks — that silently disabled Nokta's learning on machines
+        // with claude-mem or similar plugins.
+        for (const event of ['PreToolUse', 'PostToolUse']) {
+          const list = Array.isArray(existingSettings.hooks[event]) ? existingSettings.hooks[event] : [];
+          if (!list.some((entry) => entry?.description === 'nokta-observe')) {
+            list.push(...hookConfig[event]);
+          }
+          existingSettings.hooks[event] = list;
+        }
+        await fs.writeFile(settingsPath, JSON.stringify(existingSettings, null, 2));
+      } catch {
+        await fs.writeFile(settingsPath, JSON.stringify(hookConfig, null, 2));
       }
-    } catch {
+    } else {
       await fs.writeFile(settingsPath, JSON.stringify(hookConfig, null, 2));
     }
   } else {
-    await fs.writeFile(settingsPath, JSON.stringify(hookConfig, null, 2));
+    log.info('CLV2 observer copied to ~/.claude/hooks; global hook installation disabled (NOKTA_CLV2_INSTALL_HOOKS != true)');
   }
 
   const clv2DataDir = path.join(projectRoot, '.clv2');

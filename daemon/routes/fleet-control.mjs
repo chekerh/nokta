@@ -1,7 +1,6 @@
-import { authMiddleware, requestToken, verifyToken } from '../lib/auth.mjs';
+import { authMiddleware, requestToken, verifyAccessToken } from '../lib/auth.mjs';
 import { asyncHandler, AppError } from '../lib/route-utils.mjs';
 import { validateBody, z } from '../lib/validate.mjs';
-import { prepare } from '../db/connection.mjs';
 
 const PromptSchema = z.object({
   agentId: z.string().min(1),
@@ -32,11 +31,8 @@ export function registerFleetControlRoutes(app, control) {
   app.get('/api/v1/fleet-control/events', (req, res) => {
     const token = requestToken(req);
     const apiKey = process.env.NOKTA_API_KEY;
-    const validJwt = token ? verifyToken(token) : null;
-    const user = validJwt
-      ? prepare('SELECT id, email, name, role, tier FROM users WHERE id = ?').get(validJwt.sub)
-      : null;
-    if (!(token && token === apiKey) && !user) {
+    const valid = token ? verifyAccessToken(token) : null;
+    if (!(token && token === apiKey) && !valid) {
       return res.status(401).json({ error: 'Authentication required', status: 401 });
     }
 
@@ -60,7 +56,7 @@ export function registerFleetControlRoutes(app, control) {
     '/api/v1/fleet-control/agents',
     authMiddleware(),
     asyncHandler(async (req, res) => {
-      if (req.query.refresh === 'true') await control.refresh();
+      if (req.query.refresh === 'true') await control.refresh({ supervise: false });
       res.json(control.snapshot());
     }),
   );
@@ -87,7 +83,7 @@ export function registerFleetControlRoutes(app, control) {
     '/api/v1/fleet-control/refresh',
     authMiddleware(),
     asyncHandler(async (_req, res) => {
-      res.json(await control.refresh());
+      res.json(await control.refresh({ supervise: true }));
     }),
   );
 

@@ -357,7 +357,7 @@ async function cmdFleet(args) {
   if (['watch', 'agents', 'prompt', 'send', 'interrupt', 'status', 'supervise'].includes(sub)) {
     const { FleetControl } = await import('./daemon/lib/fleet-control.mjs');
     const control = new FleetControl({ projectRoot });
-    await control.refresh();
+    await control.refresh({ supervise: false });
     const snap = control.snapshot();
 
     if (sub === 'status' || sub === 'supervise') {
@@ -396,7 +396,11 @@ async function cmdFleet(args) {
           console.log(`[${event.alert.severity}] ${event.alert.kind}: ${event.alert.title} — ${event.alert.detail}`);
         }
       });
-      await control.start();
+      await control.start({ unref: false });
+      process.once('SIGINT', () => {
+        control.stop();
+        process.exit(0);
+      });
       console.log(`\nWatching ${control.client.baseUrl} every ${interval}ms. Ctrl-C to stop.`);
       return;
     }
@@ -683,10 +687,11 @@ async function cmdDecisions(args) {
 
 async function cmdKanban() {
   const port = process.env.NOKTA_PORT || '4217';
-  const { execSync } = await import('node:child_process');
+  const { execFileSync } = await import('node:child_process');
+  if (!/^\d+$/.test(String(port))) throw new Error('NOKTA_PORT must be numeric');
   const url = `http://localhost:${port}/`;
   console.log(`Opening Nokta Kanban board in browser: ${url}`);
-  execSync(`open "${url}"`, { stdio: 'ignore' });
+  execFileSync('open', [url], { stdio: 'ignore' });
 }
 
 async function cmdChat(args) {
@@ -1142,7 +1147,7 @@ Commands:
   daemon [start|stop|status]       Manage the Nokta daemon
   trail [init|status|validate]     Manage the trail protocol
   decisions [list|show|create]     Manage architectural decisions
-  kanban                           Open the Kanban board in browser
+  kanban | ui                      Open the Nokta dashboard in browser
   chat [query]                     Chat with Nokta via LLM
   agent [list|run]                 List items or run an agent task
   index                            Show project index/dashboard
@@ -1151,6 +1156,8 @@ Commands:
                                         Track external agents, and prompt/interrupt live terminal sessions
   review-adversarial <file>        Adversarial code review (critic → implementer → critique)
   sandbox "<code>"                 Safe code execution in sandbox
+  skills                           Show synthesized skills
+  migrate [status|up|down]         Manage database migrations
 
 Options:
   --help                           Show this help message
@@ -1192,6 +1199,7 @@ const commands = {
   trail: cmdTrail,
   decisions: cmdDecisions,
   kanban: cmdKanban,
+  ui: cmdKanban,
   chat: cmdChat,
   agent: cmdAgent,
   index: cmdIndex,

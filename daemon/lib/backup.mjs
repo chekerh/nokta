@@ -13,6 +13,7 @@ export async function createBackup() {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(backupDir, `nokta-${timestamp}.db`);
 
+  if (backupPath.includes("'")) throw new Error('Backup path contains a single quote');
   await fs.mkdir(backupDir, { recursive: true });
   const db = getDb();
   db.exec(`VACUUM INTO '${backupPath}'`);

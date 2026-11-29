@@ -291,7 +291,17 @@ export class ProviderManager {
       return undefined;
     };
 
-    this.register({ id: 'ollama', ...fileConfigs.ollama, ...dbConfigs.ollama, enabled: true });
+    // `config.mjs` honours OLLAMA_HOST, but initDefaults bypasses it and read
+    // only the persisted file — so the env override silently did nothing.
+    const ollamaBaseUrl =
+      dbConfigs.ollama?.baseUrl || fileConfigs.ollama?.baseUrl || process.env.OLLAMA_HOST;
+    this.register({
+      id: 'ollama',
+      ...fileConfigs.ollama,
+      ...dbConfigs.ollama,
+      ...(ollamaBaseUrl ? { baseUrl: ollamaBaseUrl } : {}),
+      enabled: true,
+    });
 
     const openaiApiKey = getKey('openai', 'apiKey') || process.env.OPENAI_API_KEY || '';
     const openaiEnabled =

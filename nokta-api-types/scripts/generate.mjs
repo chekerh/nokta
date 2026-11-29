@@ -18,7 +18,7 @@ const OUTPUT_FILE = resolve(OUTPUT_DIR, 'api-types.ts');
 function getVersion() {
   const args = process.argv.slice(2);
   const versionArg = args.find(a => a.startsWith('--version='));
-  return versionArg ? versionArg.split('=')[1] : '0.2.0';
+  return versionArg ? versionArg.split('=')[1] : '0.3.0';
 }
 
 function getOutputPath() {

@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -177,21 +177,30 @@ async function checkSourceUpdates() {
           continue;
         }
 
-        const prevHead = execSync(`cd "${localPath}" && git rev-parse HEAD`, {
-          encoding: 'utf8',
-          timeout: 5000,
-        }).trim();
-        execSync(`cd "${localPath}" && git fetch --depth 2 origin 2>/dev/null`, { stdio: 'pipe', timeout: 15000 });
-        const newHead = execSync(`cd "${localPath}" && git rev-parse origin/HEAD 2>/dev/null || echo "${prevHead}"`, {
-          encoding: 'utf8',
-          timeout: 5000,
-        }).trim();
+        // No shell: paths and refs come from a persisted source file and git
+        // output, so interpolation into a command string was an injection sink.
+        const git = (args, options = {}) =>
+          execFileSync('git', ['-C', localPath, ...args], {
+            encoding: 'utf8',
+            timeout: 5000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            ...options,
+          });
+        const prevHead = git(['rev-parse', 'HEAD']).trim();
+        try {
+          git(['fetch', '--depth', '2', 'origin'], { timeout: 15000, encoding: undefined });
+        } catch {
+          /* offline or upstream gone; compare with what we have */
+        }
+        let newHead = prevHead;
+        try {
+          newHead = git(['rev-parse', 'origin/HEAD']).trim() || prevHead;
+        } catch {
+          newHead = prevHead;
+        }
 
         if (newHead !== prevHead) {
-          const log = execSync(
-            `cd "${localPath}" && git log --oneline ${prevHead}..${newHead} 2>/dev/null | head -10`,
-            { encoding: 'utf8', timeout: 5000 },
-          );
+          const log = git(['log', '--oneline', `${prevHead}..${newHead}`, '-10']);
           results.push({
             type: 'update',
             source: 'cached-source',

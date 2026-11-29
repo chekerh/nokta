@@ -1,8 +1,9 @@
 import * as fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { acquireFileLock, releaseFileLock, lockPathFor } from './lock.mjs';
 import { atomicWrite } from './atomic-write.mjs';
 import { prepare } from '../db/connection.mjs';
@@ -86,7 +87,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = [
   path.resolve(process.cwd(), 'upstream', 'ui-ux-pro-max-skill', 'src', 'ui-ux-pro-max', 'scripts', 'search.py'),
   path.resolve(__dirname, '..', '..', 'upstream', 'ui-ux-pro-max-skill', 'src', 'ui-ux-pro-max', 'scripts', 'search.py'),
-].find((p) => existsSync(p)) || path.resolve(process.cwd(), 'upstream', 'ui-ux-pro-max-skill', 'src', 'ui-ux-pro-max', 'scripts', 'search.py');
+  path.join(os.homedir(), '.agents', 'skills', 'ui-ux-pro-max', 'scripts', 'search.py'),
+  path.join(os.homedir(), '.claude', 'skills', 'ui-ux-pro-max', 'scripts', 'search.py'),
+].find((p) => existsSync(p)) || path.join(os.homedir(), '.agents', 'skills', 'ui-ux-pro-max', 'scripts', 'search.py');
 
 const STORAGE_FILE = 'items.json';
 const ITEM_TYPES = ['story', 'task', 'bug', 'subtask', 'epic', 'initiative'];
@@ -315,16 +318,16 @@ export class SprintEngine {
 
   async getUiUxDesignSystem(query) {
     return new Promise((resolve) => {
-      const cmdArgs = `"${query.replace(/"/g, '\\"')}" --design-system --format markdown`;
-      const cmd = `python3 "${SCRIPT_PATH}" ${cmdArgs}`;
-
-      exec(cmd, { cwd: path.dirname(SCRIPT_PATH), maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
-        if (err) {
-          resolve(''); // Gracefully fallback on error
-        } else {
-          resolve(stdout);
-        }
-      });
+      // No shell: planner text is user-controlled and may contain $() or
+      // backticks. argv avoids interpretation entirely.
+      execFile(
+        'python3',
+        [SCRIPT_PATH, String(query), '--design-system', '--format', 'markdown'],
+        { cwd: path.dirname(SCRIPT_PATH), maxBuffer: 10 * 1024 * 1024 },
+        (err, stdout) => {
+          resolve(err ? '' : stdout);
+        },
+      );
     });
   }
 

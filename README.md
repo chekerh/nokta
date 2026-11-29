@@ -112,9 +112,18 @@ and failures. Mode is `observe` by default; set it through the dashboard or
 `intercept` (interrupt, then prompt). Disable the poller with
 `NOKTA_FLEET_SUPERVISOR=false`.
 
+The supervisor never auto-acts on the session that drives Nokta — set
+`NOKTA_OWN_SESSION_ID=ses_…` to its session ID. Only sessions updated within
+`sessionMaxAgeMs` (24h by default) are shown; currently running sessions are
+always included. Non-OpenCode harnesses are detected but read-only.
+
 Skills from `NOKTA_SOURCE_SKILLS_DIR` are indexed into `NOKTA_SKILLS_DIR`
 (`npm run skill:index`). Names in `NOKTA_SKILLS_ALWAYS` are injected into every
 agent prompt regardless of the query; the rest are selected by relevance.
+
+Continuous-learning v2 writes tool-use observations to `.clv2/observations/`.
+Its observer script is always copied to `~/.claude/hooks/observe.sh`; appending
+it to `~/.claude/settings.json` is opt-in with `NOKTA_CLV2_INSTALL_HOOKS=true`.
 
 ## Core Workflow
 

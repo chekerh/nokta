@@ -4,7 +4,7 @@
 
 - **Phase:** VERIFYING → RECONCILING → DOCUMENTING → PERSISTING
 - **Completed (2026-10-08 → 2026-11-29):** Audit cycle, agent awareness, app discovery, Linear integration, workspace autopilot, and (new) the Fleet Control plane: live terminal-agent detection, prompting/interrupting, supervision, terminal attribution, and always-on skill enforcement.
-- **Validation:** Lint ✅ 0 errors · Tests ✅ 54/54 files pass (real `.nokta` store unchanged) · daemon health 200 on smoke port 4319 · 29 live sessions detected, 7 attributed to Terminal.app tabs.
+- **Validation:** Lint ✅ 0 errors · Tests ✅ 59/59 files pass (real `.nokta` store unchanged) · daemon health 200 on smoke port 4319 · 29 live sessions detected, 7 attributed to Terminal.app tabs · live throwaway-session prompt + audit verified end to end (TASK-026).
 - **Next:** Run the live supervisor against all seven terminal sessions with `NOKTA_FLEET_SUPERVISOR=true`; choose an assist/intercept policy; keep reviewing the source-vs-doc gaps below.
 
 ## Loop State Tracker
@@ -85,8 +85,9 @@ Still true to the docs: worktree isolation, opt-in merge, job queue, provider fa
 
 ## Remaining known gaps (not claimed as done)
 
-- `Linear webhook` signature verification is still a stub (`verifySignature` returns `!LINEAR_WEBHOOK_SECRET`).
-- `NOKTA_FLEET_SUPERVISOR` defaults on but interception only fires when mode is `assist`/`intercept`; `observe` is the safe default.
-- Queued-run cancellation is in-process only; a queued worker can still overwrite a cancelled DB status.
-- UI-gate search script references an `upstream/ui-ux-pro-max-skill` path that is not present in the tree.
+- `NOKTA_FLEET_SUPERVISOR` defaults on but interception only fires when mode is `assist`/`intercept`; `observe` is the safe default. Auto-actions never target the driving session (`NOKTA_OWN_SESSION_ID`).
+- OpenAPI still documents only a subset of the ~140 registered routes; types are generated from that subset. Not a runtime failure, but the contract is incomplete.
+- Non-OpenCode harnesses (Claude Code, Codex, Gemini, Cursor, Aider) are detected with terminal attribution but are **read-only** until a tool-specific prompt bridge exists.
+- Linear's issue-create webhook handler is still log-only and `syncRunToLinear` is not wired to orchestrator completion events. The signature gate now works, so these are the remaining Linear gaps.
+- The documented 14-state loop and 25-role org chart remain design documents, not executable code (see table above).
 

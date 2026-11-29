@@ -193,7 +193,10 @@ export class AgentOrchestrator extends EventEmitter {
     const run = this.getRun(runId, userId);
     if (!run) throw new Error(`Run not found: ${runId}`);
 
-    if (run.status !== 'created' && run.status !== 'failed' && run.status !== 'cancelled') {
+    // A cancelled run must never be resurrected by a worker that was already
+    // queued when cancellation happened.
+    if (run.status === 'cancelled') throw new Error(`Run ${runId} is cancelled`);
+    if (run.status !== 'created' && run.status !== 'failed') {
       throw new Error(`Run ${runId} is already ${run.status}`);
     }
 
@@ -227,8 +230,10 @@ export class AgentOrchestrator extends EventEmitter {
         this.log.warn(`Run ${runId} not isolated: ${wt.reason}`);
         if (this.requireIsolation) {
           this._activeExecutions.delete(runId);
-          dbStorage.updateRunStatus(runId, { status: 'failed', error: `Isolation required: ${wt.reason}` });
-          throw new Error(`Isolation required but unavailable: ${wt.reason}`);
+          const error = `Isolation required but unavailable: ${wt.reason}`;
+          await this.failRun(runId, userId, error);
+          this.emit('run:completed', { ...run, status: 'failed', error });
+          throw new Error(error);
         }
       }
     }
@@ -252,8 +257,13 @@ export class AgentOrchestrator extends EventEmitter {
     let providerIndex = Math.max(0, healthyProviders.indexOf(run.provider));
 
     for (let i = 0; i < run.steps.length; i++) {
-      if (executionCtx.aborted) {
+      // Cancellation can arrive from the HTTP route in this process or from a
+      // DB update made by another process. Check both before each step.
+      const persisted =
+        run.user_id && userId ? dbStorage.getRunById(userId, runId) : this.getRun(runId);
+      if (executionCtx.aborted || persisted?.status === 'cancelled') {
         run.status = 'cancelled';
+        executionCtx.aborted = true;
         break;
       }
 
@@ -331,7 +341,11 @@ export class AgentOrchestrator extends EventEmitter {
     this._activeExecutions.delete(runId);
 
     if (run.user_id) {
-      dbStorage.updateRunStatus(runId, { status: run.status, error: run.error || null });
+      // Never overwrite a terminal cancellation written by the cancel route.
+      const persisted = dbStorage.getRunById(userId, runId);
+      const finalStatus = persisted?.status === 'cancelled' ? 'cancelled' : run.status;
+      run.status = finalStatus;
+      dbStorage.updateRunStatus(runId, { status: finalStatus, error: run.error || null });
     } else {
       await this._persist();
     }
@@ -364,10 +378,16 @@ export class AgentOrchestrator extends EventEmitter {
       this.skills.select(goal).catch(() => []),
     ]);
 
+    // Always-on skills carry their actual rules, not just a name: a planner
+    // cannot follow a skill it has never seen.
     const skillBlock = skills.length
       ? [
-          'Relevant skills available in this project (follow their guidance when applicable):',
-          ...skills.map((s) => `- ${s.name}: ${(s.description || '').slice(0, 200)}`),
+          'Applicable skills (always-on skills are mandatory):',
+          ...skills.map((s) =>
+            s.always
+              ? `### ${s.name} (MANDATORY)\n${(s.content || '').slice(0, 6000)}`
+              : `- ${s.name}: ${(s.description || '').slice(0, 200)}`,
+          ),
         ].join('\n')
       : 'No matching skills found in the skill index.';
 

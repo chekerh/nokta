@@ -77,23 +77,18 @@ test('getClientIp returns socket.remoteAddress when no proxy', () => {
   assert.equal(getClientIp(req), '192.168.1.100');
 });
 
-test('getClientIp trusts req.ips when valid IPv4', () => {
-  const req = { ips: ['10.0.0.1'], socket: { remoteAddress: '127.0.0.1' } };
-  assert.equal(getClientIp(req), '10.0.0.1');
+test('getClientIp uses the trusted req.ip, not the leftmost forwarded value', () => {
+  const req = { ip: '10.0.0.1', ips: ['1.2.3.4'], socket: { remoteAddress: '127.0.0.1' } };
+  assert.equal(getClientIp(req), '10.0.0.1', 'spoofed leftmost XFF must be ignored');
 });
 
-test('getClientIp trusts req.ips when valid IPv6', () => {
-  const req = { ips: ['::1'], socket: { remoteAddress: '127.0.0.1' } };
-  assert.equal(getClientIp(req), '::1');
+test('getClientIp normalises IPv4-mapped and loopback IPv6', () => {
+  assert.equal(getClientIp({ ip: '::ffff:10.0.0.1' }), '10.0.0.1');
+  assert.equal(getClientIp({ ip: '::1' }), '127.0.0.1');
 });
 
-test('getClientIp rejects spoofed X-Forwarded-For with spaces', () => {
+test('getClientIp ignores malformed forwarded values and falls back to socket', () => {
   const req = { ips: ['1.2.3.4, 5.6.7.8'], socket: { remoteAddress: '127.0.0.1' } };
-  assert.equal(getClientIp(req), '127.0.0.1');
-});
-
-test('getClientIp rejects spoofed X-Forwarded-For with special chars', () => {
-  const req = { ips: ['evil.com<script>'], socket: { remoteAddress: '127.0.0.1' } };
   assert.equal(getClientIp(req), '127.0.0.1');
 });
 

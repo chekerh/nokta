@@ -36,10 +36,12 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
     }),
     asyncHandler(async (req, res) => {
       const { issueId } = req.params;
-      const { apiKey } = req.query;
+      // Never accept credentials in a URL: they leak into access logs and
+      // browser history.
+      const apiKey = req.headers['x-linear-api-key'];
 
       if (!apiKey) {
-        throw new AppError('Linear API key required (pass as ?apiKey=...)', 400);
+        throw new AppError('Linear API key required (X-Linear-Api-Key header)', 400);
       }
 
       try {
@@ -115,10 +117,10 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
     linearAuth,
     asyncHandler(async (req, res) => {
       const { teamId } = req.params;
-      const { apiKey } = req.query;
+      const apiKey = req.headers['x-linear-api-key'];
 
       if (!apiKey) {
-        throw new AppError('Linear API key required (pass as ?apiKey=...)', 400);
+        throw new AppError('Linear API key required (X-Linear-Api-Key header)', 400);
       }
 
       try {

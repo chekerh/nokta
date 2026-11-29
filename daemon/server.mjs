@@ -39,7 +39,7 @@ import { SprintEngine } from './lib/sprint-engine.mjs';
 import { AgentOrchestrator } from './agent/orchestrator.mjs';
 import { AutoWatcher } from './lib/auto-watcher.mjs';
 import { AgentJobQueue } from './agent/job-queue.mjs';
-import { authMiddleware, bearerToken, requestToken, verifyToken } from './lib/auth.mjs';
+import { authMiddleware, bearerToken, requestToken, verifyAccessToken } from './lib/auth.mjs';
 import { runDiscovery } from './lib/discovery.mjs';
 import { requestIdMiddleware } from './lib/request-id.mjs';
 import { registerCleanup } from './lib/shutdown.mjs';
@@ -128,12 +128,12 @@ export async function createServer(options = {}) {
       }
       // EventSource cannot set Authorization headers, so the SSE stream accepts
       // its token via ?token=<jwt> instead. Everywhere else, headers only.
-      const provided =
-        req.path === '/api/v1/agent-runs/events' ? requestToken(req) : bearerToken(req);
+      const ssePaths = ['/api/v1/agent-runs/events', '/api/v1/fleet-control/events'];
+      const provided = ssePaths.includes(req.path) ? requestToken(req) : bearerToken(req);
       if (provided === authToken) {
         return next();
       }
-      if (provided && verifyToken(provided)) {
+      if (provided && verifyAccessToken(provided)) {
         return next();
       }
       return res.status(401).json({ error: 'Unauthorized', status: 401 });
@@ -205,8 +205,6 @@ export async function createServer(options = {}) {
   trackRoute('metrics');
   registerSkillRoutes(app, log);
   trackRoute('skills');
-  registerUiUxRoutes(app, log);
-  trackRoute('uiux');
   registerTrustRoutes(app);
   trackRoute('trust');
 
@@ -236,7 +234,7 @@ export async function createServer(options = {}) {
   trackRoute('skill-evolution');
 
   // Initialize continuous-learning-v2 hook integration and instincts storage
-  setupContinuousLearningV2({ projectRoot, log });
+  await setupContinuousLearningV2({ projectRoot, log });
 
   // decisionEngine must be constructed before SprintEngine — SprintEngine keeps the
   // reference at construction time, and every decision-link method hard-fails without it.
@@ -261,6 +259,10 @@ export async function createServer(options = {}) {
   }
   registerHealthRoute(app, providerManager, () => sprintEngine);
   registerPlannerRoutes(app, sprintEngine);
+  // UI/UX recommendations can read planner items, so register after the
+  // sprint engine exists and inject it.
+  registerUiUxRoutes(app, log, sprintEngine);
+  trackRoute('uiux');
   trackRoute('planner');
 
   const fleet = new FleetTransport(projectRoot, { log });
@@ -302,6 +304,7 @@ export async function createServer(options = {}) {
       debounceMs: 2000,
       orchestrator,
       sprintEngine,
+      jobQueue,
     });
     watcher.start();
     registerCleanup(() => watcher.stop());

@@ -75,6 +75,9 @@ export class AutoWatcher {
     this.debounceMs = options.debounceMs || 2000;
     this.orchestrator = options.orchestrator || null;
     this.sprintEngine = options.sprintEngine || null;
+    this.jobQueue = options.jobQueue || null;
+    // Changes produced by a run's own finalisation must not start another run.
+    this._suppressedUntil = 0;
     this._watchers = [];
     this._debounceTimers = {};
     this._running = false;
@@ -130,6 +133,7 @@ export class AutoWatcher {
   }
 
   _handleChange(dir, filename, eventType) {
+    if (Date.now() < this._suppressedUntil) return;
     const ext = path.extname(filename).toLowerCase();
     if (!WATCH_EXTS.has(ext)) return;
     const fullPath = path.join(dir, filename);
@@ -180,11 +184,20 @@ export class AutoWatcher {
 
         const run = await this.orchestrator.autoGenerateRun(goal, 'automatic', context);
         this.log.info(`AutoRun created: ${run.id} for ${change.file}`);
+        // Ignore the edits this run will merge back into the main tree.
+        this._suppressedUntil = Date.now() + 30000;
 
-        // Execute in background
-        this.orchestrator.executeRun(run.id).catch((err) => {
-          this.log.error(`AutoRun ${run.id} failed: ${err.message}`);
-        });
+        // Go through the job queue so concurrency and run limits are shared
+        // with manually requested runs instead of being bypassed.
+        if (this.jobQueue) {
+          await this.jobQueue.enqueue(run.id, { projectRoot: this.projectRoot }).catch((err) => {
+            this.log.error(`AutoRun ${run.id} failed in queue: ${err.message}`);
+          });
+        } else {
+          this.orchestrator.executeRun(run.id).catch((err) => {
+            this.log.error(`AutoRun ${run.id} failed: ${err.message}`);
+          });
+        }
       } catch (err) {
         this.log.error(`AutoRun creation failed: ${err.message}`);
       }

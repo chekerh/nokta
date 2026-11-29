@@ -1,6 +1,5 @@
 import { asyncHandler, AppError, parsePagination, paginationMeta } from '../lib/route-utils.mjs';
-import { authMiddleware, requestToken, verifyToken } from '../lib/auth.mjs';
-import { prepare } from '../db/connection.mjs';
+import { authMiddleware, requestToken, verifyAccessToken } from '../lib/auth.mjs';
 import { canStartRun, getActiveRunCount } from '../lib/run-limit.mjs';
 import { normalizeSteps } from '../agent/orchestrator.mjs';
 import { validateBody } from '../lib/validate.mjs';
@@ -104,10 +103,8 @@ export function registerAgentRunRoutes(app, orchestrator, log, jobQueue = null) 
   // registration order, so the parameterised route would otherwise shadow it.
   app.get('/api/v1/agent-runs/events', (req, res) => {
     const token = requestToken(req);
-    const payload = token ? verifyToken(token) : null;
-    const user = payload
-      ? prepare('SELECT id, email, name, role, tier FROM users WHERE id = ?').get(payload.sub)
-      : null;
+    const payload = token ? verifyAccessToken(token) : null;
+    const user = payload?.user || null;
     if (!user) {
       return res.status(401).json({ error: 'Authentication required', status: 401 });
     }
@@ -197,6 +194,9 @@ export function registerAgentRunRoutes(app, orchestrator, log, jobQueue = null) 
     authMiddleware(true),
     asyncHandler(async (req, res) => {
       await orchestrator.load();
+      // A queued run lives in the worker process; tell the queue to drop or
+      // kill it before marking the persisted run cancelled.
+      jobQueue?.cancel(req.params.id);
       const run = await orchestrator.cancelRun(req.params.id, req.user?.id);
       if (!run) throw new AppError('Run not found', 404);
       res.json({ run });

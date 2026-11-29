@@ -2,6 +2,7 @@ import { compileContext } from '../../compiler/lib/nokta.mjs';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { NOOP_LOG } from './route-utils.mjs';
+import { LocalSkills } from '../workspace/skills.mjs';
 
 const CONCISENESS_PROMPTS = {
   verbose: '',
@@ -29,6 +30,7 @@ export class ChatHandler {
     this.log = options.log || NOOP_LOG;
     this.costTracker = options.costTracker || null;
     this.gateKeeper = options.gateKeeper || null;
+    this.skills = options.skills || new LocalSkills();
     this.defaultSystemPrompt =
       options.systemPrompt ||
       `You are a senior software engineer working in a disciplined AI-assisted development environment.
@@ -74,6 +76,20 @@ Follow these principles:
       parts.push('\n\n## Active Trail\n\n');
       parts.push(trailContent);
     } catch {}
+
+    // Enforced skills reach every chat model call, not only workspace runs.
+    try {
+      const query = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+      const mandatory = (await this.skills.select(query)).filter((s) => s.always);
+      if (mandatory.length) {
+        parts.push('\n\n## Mandatory Skills\n\n');
+        for (const skill of mandatory) {
+          parts.push(`### ${skill.name}\n${(skill.content || '').slice(0, 12000)}\n\n`);
+        }
+      }
+    } catch {
+      /* a broken skill index must not break chat */
+    }
 
     return parts.join('');
   }

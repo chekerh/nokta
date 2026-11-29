@@ -355,26 +355,57 @@ test('daemon semantic search returns results', async () => {
 });
 
 test('daemon adversarial critique endpoint returns JSON', async () => {
+  // Point the spawned daemon at a deterministic in-process Ollama stub. A
+  // real local model can take minutes on a cold cache and made this test
+  // flaky; the route contract is what matters here.
+  const stub = http.createServer((req, res) => {
+    if (req.url !== '/api/chat') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          message: {
+            content: JSON.stringify({
+              issues: [],
+              summary: { totalIssues: 0, critical: 0, high: 0, medium: 0, low: 0 },
+              passed: true,
+            }),
+          },
+          done: true,
+          model: 'stub-model',
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  const oldOllamaHost = process.env.OLLAMA_HOST;
+  process.env.OLLAMA_HOST = `http://127.0.0.1:${stub.address().port}`;
+
   const port = findPort();
   const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'nokta-daemon-test-'));
   const before = snapshotRealStore();
   const proc = startDaemon(port, dataDir);
   try {
     await waitForHealth(`http://localhost:${port}/health`, 20000);
-    // A local model can take tens of seconds on first load; the default 3s
-    // client timeout made this test flaky on cold caches.
     const result = await httpPost(
       `http://localhost:${port}/api/v1/adversarial/critique`,
       { code: 'const x = 1;', file: 'test.js' },
-      60000,
     );
-    if (typeof result === 'object' && result !== null) {
-      assert.ok('issues' in result || 'error' in result || 'status' in result);
-    }
+    assert.ok(typeof result === 'object' && result !== null);
+    assert.ok('issues' in result || 'error' in result || 'status' in result);
   } finally {
     await killProcess(proc);
     assertRealStoreUnchanged(before, snapshotRealStore());
     await fs.promises.rm(dataDir, { recursive: true, force: true });
+    if (oldOllamaHost === undefined) delete process.env.OLLAMA_HOST;
+    else process.env.OLLAMA_HOST = oldOllamaHost;
+    await new Promise((resolve) => stub.close(resolve));
   }
 });
 

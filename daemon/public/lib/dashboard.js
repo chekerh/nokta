@@ -1842,10 +1842,9 @@
         const status = run.status || "unknown";
         const id = run.id || "";
         const dotColor = { running: "#22c55e", completed: "#8b5cf6", failed: "#ef4444" }[status] || "#fbbf24";
+        // Approve/Reject had no backend route — keep only the real Cancel action.
         const runningActions = status === "running"
-          ? `<button class="btn btn-sm btn-ghost" onclick="cancelAgentRun('${id}')">Cancel</button>
-             <button class="btn btn-sm btn-yellow" onclick="approveAgentRun('${id}')">Approve</button>
-             <button class="btn btn-sm btn-danger" onclick="rejectAgentRun('${id}')">Reject</button>`
+          ? `<button class="btn btn-sm btn-ghost" onclick="cancelAgentRun('${id}')">Cancel</button>`
           : "";
 
         const goal = run.goal ? (run.goal.length > 80 ? run.goal.slice(0, 80) + "..." : run.goal) : "No goal";
@@ -2023,10 +2022,13 @@
         '<div style="color:var(--text-3);font-size:0.78rem">' + escHtml(a.cwd || 'no directory') +
         ' · ' + escHtml((a.model && a.model.id) || 'model?') +
         ' · ' + term + (a.pid ? ' · pid ' + a.pid : '') + '</div></div>' +
-        '<div style="display:flex;gap:6px">' +
-        '<button class="btn btn-sm btn-ghost" onclick="fleetSelect(\'' + escHtml(a.id) + '\')">Select</button>' +
-        '<button class="btn btn-sm btn-ghost" onclick="fleetInterruptAgent(\'' + escHtml(a.id) + '\')">Interrupt</button>' +
-        '</div></div>' +
+        (a.controllable === false
+          ? '<div style="color:var(--text-3);font-size:0.75rem">external — not controllable</div>'
+          : '<div style="display:flex;gap:6px">' +
+            '<button class="btn btn-sm btn-ghost" onclick="fleetSelect(\'' + escHtml(a.id) + '\')">Select</button>' +
+            '<button class="btn btn-sm btn-ghost" onclick="fleetInterruptAgent(\'' + escHtml(a.id) + '\')">Interrupt</button>' +
+            '</div>') +
+        '</div>' +
         '<div style="color:var(--text-3);font-size:0.75rem;margin-top:6px">ID: ' + escHtml(a.id) +
         ' · tokens: ' + (a.tokens ? a.tokens.input + a.tokens.output : 0) +
         ' · cost: $' + Number(a.cost || 0).toFixed(3) + '</div></div>';
@@ -2095,6 +2097,15 @@
     fleetEventSource.addEventListener('alert', function () { refreshFleetControl(); });
     fleetEventSource.addEventListener('prompt', function () { refreshFleetControl(); });
     fleetEventSource.addEventListener('interrupt', function () { refreshFleetControl(); });
+    fleetEventSource.onerror = function () {
+      fleetEventSource.close();
+      fleetEventSource = null;
+      var status = document.getElementById('fleetStatus');
+      if (status) status.textContent = 'Fleet event stream disconnected — reconnecting…';
+      refreshAccessToken().finally(function () {
+        setTimeout(connectFleetEvents, 2000);
+      });
+    };
   }
   window.connectFleetEvents = connectFleetEvents;
 

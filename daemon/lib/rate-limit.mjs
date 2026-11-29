@@ -24,15 +24,16 @@ const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 const authStores = new Map();
 const refreshStores = new Map();
 
-// Get real client IP, avoiding X-Forwarded-For spoofing.
-// Only trust X-Forwarded-For when trust proxy is set and the header value
-// looks like a valid IPv4/IPv6 address (no suspicious characters).
+// Express computes `req.ip` from the trusted proxy hops configured with
+// `app.set('trust proxy', N)`; `req.ips[0]` is the *leftmost* XFF value and is
+// fully client-controlled, so using it let a caller rotate IP buckets at will.
+// Normalise the equivalent loopback forms so they share one bucket.
 export function getClientIp(req) {
-  if (req.ips && req.ips.length > 0) {
-    const forwarded = req.ips[0];
-    if (forwarded && /^[a-fA-F0-9:.]+$/.test(forwarded)) return forwarded;
-  }
-  return req.socket?.remoteAddress || req.connection?.remoteAddress || 'unknown';
+  let ip = req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || 'unknown';
+  if (typeof ip !== 'string') return 'unknown';
+  ip = ip.replace(/^::ffff:/, '');
+  if (ip === '::1') ip = '127.0.0.1';
+  return ip;
 }
 
 export function authRateLimit(req, res, next) {
