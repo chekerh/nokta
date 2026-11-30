@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'node:path';
 import cors from 'cors';
 import helmet from 'helmet';
 import { ServiceContainer } from './lib/container.mjs';
@@ -28,6 +29,8 @@ import { registerPlannerRoutes } from './routes/planner.mjs';
 import { registerFleetRoutes } from './routes/fleet.mjs';
 import { FleetControl } from './lib/fleet-control.mjs';
 import { registerFleetControlRoutes } from './routes/fleet-control.mjs';
+import { registerLinearRunSync } from './lib/linear-run-sync.mjs';
+import { createLinearFailureLedger } from './lib/linear-failure-ledger.mjs';
 import { setupContinuousLearningV2 } from './lib/continuous-learning-v2/index.mjs';
 import { registerSkillEvolutionRoutes } from './routes/skill-evolution.mjs';
 import { FleetTransport } from './lib/fleet.mjs';
@@ -280,6 +283,16 @@ export async function createServer(options = {}) {
   }
 
   const orchestrator = new AgentOrchestrator(projectRoot, { log, providerManager, chatHandler, sprintEngine });
+  // Post Linear comments when a linked run finishes. The handler is fully
+  // contained: a Linear outage must never fail the run or the daemon.
+  const linearFailures = createLinearFailureLedger(path.join(projectRoot, '.nokta'));
+  registerLinearRunSync(orchestrator, {
+    log,
+    onError: (detail) => {
+      linearFailures.record({ ...detail, reason: detail.reason || 'api-error' }).catch(() => {});
+      log.warn('Linear sync failure', detail);
+    },
+  });
   const jobQueue = new AgentJobQueue({ concurrency: 2, log });
   jobQueue.start();
   setGaugeSource(() => ({

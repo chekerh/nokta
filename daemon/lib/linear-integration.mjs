@@ -10,6 +10,8 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { launchAgent } from './agent-launcher.mjs';
+import { registerLinearRun } from './linear-link-registry.mjs';
+import { attachExternalRunCompletion } from './linear-run-completion.mjs';
 
 const LINEAR_API_URL = 'https://api.linear.app/graphql';
 const LINEAR_WEBHOOK_SECRET = process.env.LINEAR_WEBHOOK_SECRET || '';
@@ -216,7 +218,7 @@ async function handleIssueCreate(issue, { _projectManager, _orchestrator, log })
  * @param {Object} issue - Issue data from webhook
  * @param {Object} deps - Dependencies
  */
-async function handleIssueUpdate(issue, { projectManager, _orchestrator, log }) {
+async function handleIssueUpdate(issue, { projectManager, orchestrator, log }) {
   const previousState = issue.previousState?.type;
   const currentState = issue.state?.type;
 
@@ -239,9 +241,10 @@ async function handleIssueUpdate(issue, { projectManager, _orchestrator, log }) 
 
         // Launch agent for this issue
         try {
+          const goal = `Linear ${issue.identifier}: ${issue.title}\n\n${issue.description || ''}`;
           const runInfo = await launchAgent({
             projectRoot: proj.rootPath,
-            goal: `Linear ${issue.identifier}: ${issue.title}\n\n${issue.description || ''}`,
+            goal,
             options: {
               linkedLinearId: issue.id,
               linearIssueId: issue.id,
@@ -249,13 +252,26 @@ async function handleIssueUpdate(issue, { projectManager, _orchestrator, log }) 
             },
           });
 
-          // Comment on Linear issue with run link
-          // This would need the Linear API key from the project config
+          // Link the spawned run to the Linear issue so the orchestrator's
+          // run:completed handler can post a completion comment. The API key
+          // stays in memory; LINEAR_API_KEY is the fallback at sync time.
+          registerLinearRun({
+            runId: runInfo.runId,
+            issueId: issue.id,
+            apiKey: process.env.LINEAR_API_KEY || undefined,
+          });
           log.info(`Launched agent run ${runInfo.runId} for Linear issue ${issue.identifier}`);
 
-          // TODO: Post comment to Linear with run link
-          // await commentOnLinearIssue(apiKey, issue.id,
-          //   `🤖 Agent started: Run ${runInfo.runId.slice(0, 12)}`);
+          // Externally spawned agents do not go through the orchestrator's
+          // executeRun(), so surface their exit as a completion event.
+          attachExternalRunCompletion({
+            orchestrator,
+            childProcess: runInfo.process,
+            runId: runInfo.runId,
+            goal,
+            issueId: issue.id,
+            log,
+          });
 
         } catch (err) {
           log.error(`Failed to launch agent for Linear issue ${issue.identifier}: ${err.message}`);

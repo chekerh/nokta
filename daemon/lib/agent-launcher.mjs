@@ -92,6 +92,10 @@ export async function launchAgent({ projectRoot, goal, adapter, model, options =
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: false,
   });
+  // Nothing reads these pipes; drain them so a chatty agent cannot block on
+  // a full buffer and never emit the completion event.
+  child.stdout?.resume();
+  child.stderr?.resume();
 
   return {
     runId: Date.now().toString(36) + Math.random().toString(36).slice(2),
