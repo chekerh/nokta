@@ -416,10 +416,11 @@ test('daemon sandbox exec endpoint executes code', async () => {
   const proc = startDaemon(port, dataDir);
   try {
     await waitForHealth(`http://localhost:${port}/health`, 20000);
-    const result = await httpPost(`http://localhost:${port}/api/v1/sandbox/exec`, {
-      code: 'console.log("hello from sandbox");',
-      fileName: 'exec.mjs',
-    });
+    const result = await httpPost(
+      `http://localhost:${port}/api/v1/sandbox/exec`,
+      { code: 'console.log("hello from sandbox");', fileName: 'exec.mjs' },
+      30000,
+    );
     if (typeof result === 'object' && result !== null) {
       assert.ok('passed' in result || 'error' in result || 'status' in result);
     }

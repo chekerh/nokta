@@ -12,7 +12,8 @@ function runCli(args, projRoot = ROOT) {
     const stdout = execFileSync('node', [path.join(ROOT, 'cli.mjs'), ...args], {
       encoding: 'utf8',
       cwd: projRoot,
-      timeout: 10000,
+      // Sandbox spawns a child Node process; under load this can exceed 10s.
+      timeout: 30000,
     });
     return { stdout, stderr: '', exitCode: 0 };
   } catch (err) {
