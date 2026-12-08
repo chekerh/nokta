@@ -44,6 +44,16 @@ test('Linear body routes use real Zod validation and reject missing fields', () 
   }
 });
 
+test('sync-run keeps a populated runInfo object instead of stripping it', () => {
+  const validate = routes.get('POST /api/v1/linear/sync-run')[1];
+  const runInfo = { runId: 'run-1', goal: 'ship it', tokensUsed: 1234, costUsd: 0.25 };
+  const req = { body: { apiKey: 'k', issueId: 'iss-1', runInfo, status: 'completed' }, headers: {} };
+  validate(req, {}, (err) => {
+    assert.ok(!err, 'valid body must pass validation');
+  });
+  assert.deepEqual(req.body.runInfo, runInfo);
+});
+
 test('valid linear-link body passes validation', () => {
   const validate = routes.get('POST /api/v1/projects/:projectRoot/linear-link')[1];
   let error = null;

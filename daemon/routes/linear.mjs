@@ -137,7 +137,9 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
     validateBody(z.object({
       apiKey: z.string(),
       issueId: z.string(),
-      runInfo: z.object({}),
+      // Keep the run payload: a plain z.object({}) strips every key and the
+      // Linear comment would say "Run: unknown, Tokens: 0".
+      runInfo: z.record(z.unknown()),
       status: z.enum(['running', 'completed', 'failed', 'cancelled']),
     })),
     asyncHandler(async (req, res) => {

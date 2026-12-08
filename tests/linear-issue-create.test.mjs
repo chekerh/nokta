@@ -195,6 +195,34 @@ test('unsigned request is rejected and creates nothing', async (t) => {
   assert.ok(!JSON.stringify(logs).includes('create-webhook-secret'));
 });
 
+test('a failed create frees the issue id so a retry can still add the item', async (t) => {
+  const root = newRoot(t);
+  const handler = createLinearWebhookHandler({
+    projectManager: makeProjectManager([{ rootPath: root, linkedLinearId: 'team-1' }]),
+    orchestrator: null,
+    log: noopLog,
+  });
+  const payload = issuePayload();
+
+  const original = SprintEngine.prototype.createItem;
+  SprintEngine.prototype.createItem = async () => {
+    throw new Error('transient store failure');
+  };
+  try {
+    const res = makeRes();
+    await handler(makeReq(payload), res);
+    assert.equal(res.statusCode, 200);
+  } finally {
+    SprintEngine.prototype.createItem = original;
+  }
+  assert.deepEqual(await itemsIn(root), []);
+
+  const res2 = makeRes();
+  await handler(makeReq(payload), res2);
+  assert.equal(res2.statusCode, 200);
+  assert.equal((await itemsIn(root)).length, 1, 'retry after a failed create must add the item');
+});
+
 test('long non-ASCII title is stored as data without command interpretation', async (t) => {
   const root = newRoot(t);
   const title = 'إصلاح $(touch /tmp/pwned) — ' + 'x'.repeat(300);
