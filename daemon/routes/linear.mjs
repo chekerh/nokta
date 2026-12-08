@@ -1,6 +1,6 @@
 import { asyncHandler, AppError } from '../lib/route-utils.mjs';
 import { authMiddleware } from '../lib/auth.mjs';
-import { validateBody } from '../lib/validate.mjs';
+import { validateBody, z } from '../lib/validate.mjs';
 import {
   getLinearIssue,
   commentOnLinearIssue,
@@ -28,12 +28,7 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
   app.get(
     '/api/v1/linear/issue/:issueId',
     linearAuth,
-    validateBody({
-      type: 'object',
-      properties: {
-        apiKey: { type: 'string' },
-      },
-    }),
+    validateBody(z.object({ apiKey: z.string().optional() })),
     asyncHandler(async (req, res) => {
       const { issueId } = req.params;
       // Never accept credentials in a URL: they leak into access logs and
@@ -57,14 +52,7 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
   app.post(
     '/api/v1/linear/issue/:issueId/comment',
     linearAuth,
-    validateBody({
-      type: 'object',
-      required: ['apiKey', 'body'],
-      properties: {
-        apiKey: { type: 'string' },
-        body: { type: 'string' },
-      },
-    }),
+    validateBody(z.object({ apiKey: z.string(), body: z.string() })),
     asyncHandler(async (req, res) => {
       const { issueId } = req.params;
       const { apiKey, body } = req.body;
@@ -86,14 +74,7 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
   app.post(
     '/api/v1/linear/issue/:issueId/state',
     linearAuth,
-    validateBody({
-      type: 'object',
-      required: ['apiKey', 'stateId'],
-      properties: {
-        apiKey: { type: 'string' },
-        stateId: { type: 'string' },
-      },
-    }),
+    validateBody(z.object({ apiKey: z.string(), stateId: z.string() })),
     asyncHandler(async (req, res) => {
       const { issueId } = req.params;
       const { apiKey, stateId } = req.body;
@@ -136,15 +117,7 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
   app.post(
     '/api/v1/linear/webhook/register',
     linearAuth,
-    validateBody({
-      type: 'object',
-      required: ['apiKey', 'webhookUrl', 'teamId'],
-      properties: {
-        apiKey: { type: 'string' },
-        webhookUrl: { type: 'string', format: 'uri' },
-        teamId: { type: 'string' },
-      },
-    }),
+    validateBody(z.object({ apiKey: z.string(), webhookUrl: z.string().url(), teamId: z.string() })),
     asyncHandler(async (req, res) => {
       const { apiKey, webhookUrl, teamId } = req.body;
 
@@ -161,16 +134,12 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
   app.post(
     '/api/v1/linear/sync-run',
     linearAuth,
-    validateBody({
-      type: 'object',
-      required: ['apiKey', 'issueId', 'runInfo', 'status'],
-      properties: {
-        apiKey: { type: 'string' },
-        issueId: { type: 'string' },
-        runInfo: { type: 'object' },
-        status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled'] },
-      },
-    }),
+    validateBody(z.object({
+      apiKey: z.string(),
+      issueId: z.string(),
+      runInfo: z.object({}),
+      status: z.enum(['running', 'completed', 'failed', 'cancelled']),
+    })),
     asyncHandler(async (req, res) => {
       const { apiKey, issueId, runInfo, status } = req.body;
 
@@ -187,14 +156,7 @@ export function registerLinearRoutes(app, projectManager, orchestrator, log) {
   app.post(
     '/api/v1/projects/:projectRoot/linear-link',
     linearAuth,
-    validateBody({
-      type: 'object',
-      required: ['linearId', 'linearType'],
-      properties: {
-        linearId: { type: 'string' },
-        linearType: { type: 'string', enum: ['team', 'project'] },
-      },
-    }),
+    validateBody(z.object({ linearId: z.string(), linearType: z.enum(['team', 'project']) })),
     asyncHandler(async (req, res) => {
       const { projectRoot } = req.params;
       const { linearId, linearType } = req.body;

@@ -118,6 +118,9 @@ export async function createServer(options = {}) {
         req.path === '/api/v1/auth/forgot-password' ||
         req.path === '/api/v1/auth/reset-password' ||
         req.path === '/api/v1/auth/refresh' ||
+        // Linear verifies the raw-body HMAC itself; the global API key must
+        // not block delivery when the daemon is configured with one.
+        req.path === '/api/v1/linear/webhook' ||
         req.path === '/api/v1/openapi.json' ||
         req.path === '/api/v1/docs' ||
         req.path === '/api/v1/billing/config' ||
