@@ -252,9 +252,10 @@ async function handleIssueCreate(issue, { projectManager, _orchestrator, log }) 
     log.info(`Linear issue ${issue.identifier || issue.id} linked to ${rootPath} as ${item.id}`);
     return { item, rootPath };
   } catch (err) {
-    inFlightIssueCreates.delete(issue.id);
     log.warn(`Could not link Linear issue ${issue.identifier || issue.id}: ${err.message}`);
     return null;
+  } finally {
+    inFlightIssueCreates.delete(issue.id);
   }
 }
 
@@ -283,7 +284,14 @@ async function findLinkedProjectRoot(issue, projectManager) {
 
   const projectMatches = candidates.filter((c) => c.reason === 'project');
   const pool = projectMatches.length ? projectMatches : candidates;
-  pool.sort((a, b) => String(a.rootPath).localeCompare(String(b.rootPath)));
+  // Code-point order, not localeCompare: locale collation is platform
+  // dependent, so the same issue could link to different projects on macOS
+  // and Linux.
+  pool.sort((a, b) => {
+    const left = String(a.rootPath);
+    const right = String(b.rootPath);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
   return pool[0].rootPath;
 }
 
